@@ -62,7 +62,6 @@ struct SplashLoginView: View {
     @State private var morphStarted: Bool = false
 
     @State private var showKey: Bool = false
-    @State private var showCommunityAlert: Bool = false
     private static var hasCompletedInitialSplash = false
 
     init(auth: AuthManager) {
@@ -131,13 +130,6 @@ struct SplashLoginView: View {
         }
         .onPreferenceChange(LoginLogoFrameKey.self) { rect in
             if rect != .zero { loginLogoRect = rect }
-        }
-        .overlay {
-            if showCommunityAlert {
-                communityAlert
-                    .transition(.scale(scale: 0.96).combined(with: .opacity))
-                    .zIndex(100)
-            }
         }
         .onAppear {
             startLoadingSequence()
@@ -324,17 +316,10 @@ struct SplashLoginView: View {
 
                 deviceCard
                     .padding(.horizontal, 20)
+                    .padding(.bottom, 48)
                     .opacity(formOpacity)
                     .offset(y: formOffset)
                     .animation(loginRevealAnimation(delay: 0.26), value: formOpacity)
-
-                developerCard
-                    .padding(.horizontal, 20)
-                    .padding(.top, 16)
-                    .padding(.bottom, 56)
-                    .opacity(formOpacity)
-                    .offset(y: formOffset)
-                    .animation(loginRevealAnimation(delay: 0.325), value: formOpacity)
             }
         }
         .adaptiveScrollBounceBehavior()
@@ -791,178 +776,6 @@ struct SplashLoginView: View {
                 .foregroundStyle(valueColor)
         }
         .padding(.vertical, 4)
-    }
-
-    private var developerCard: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 13) {
-                ZStack {
-                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .stroke(AppTheme.gamingBlueBright.opacity(0.45), lineWidth: 1)
-                        .background(
-                            LinearGradient(
-                                colors: [
-                                    AppTheme.gamingBlue.opacity(0.18),
-                                    AppTheme.gamingViolet.opacity(0.12)
-                                ],
-                                startPoint: .topLeading,
-                                endPoint: .bottomTrailing
-                            )
-                        )
-                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                        .shadow(color: AppTheme.gamingBlue.opacity(0.20), radius: 6, x: 0, y: 0)
-                        .frame(width: 42, height: 42)
-
-                    Image(systemName: "person.fill")
-                        .font(.system(size: 18, weight: .medium))
-                        .foregroundStyle(AppTheme.gamingBlueBright)
-                }
-
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("NHÀ PHÁT TRIỂN")
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(AppTheme.gamingBlueBright)
-                    Text("Liên hệ hỗ trợ trực tiếp")
-                        .font(.system(size: 11))
-                        .foregroundStyle(Color(hex: 0xB6B8BC))
-                }
-                Spacer()
-            }
-
-            Rectangle()
-                .fill(Color(hex: 0x3A3D41).opacity(0.80))
-                .frame(height: 1)
-                .padding(.vertical, 16)
-
-            DeveloperContactsList()
-
-            Button {
-                Haptics.light()
-                withAnimation(.spring(response: 0.3, dampingFraction: 0.7)) {
-                    showCommunityAlert = true
-                }
-            } label: {
-                Label("Cộng đồng", systemImage: "person.3.fill")
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(Color(hex: 0xF5F5F4))
-                    .frame(maxWidth: .infinity)
-                    .frame(height: 44)
-                    .background(Color(hex: 0x1B1D1F))
-                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 12, style: .continuous)
-                            .stroke(Color(hex: 0x3A3D41), lineWidth: 1)
-                    )
-            }
-            .buttonStyle(GamingPressButtonStyle(scale: 0.985))
-            .padding(.top, 16)
-        }
-        .padding(19)
-        .background(
-            LinearGradient(
-                colors: [
-                    Color(hex: 0x222426).opacity(0.95),
-                    AppTheme.gamingViolet.opacity(0.08),
-                    AppTheme.gamingPink.opacity(0.05)
-                ],
-                startPoint: .topLeading,
-                endPoint: .bottomTrailing
-            )
-        )
-        .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 20, style: .continuous)
-                .stroke(AppTheme.gamingBlueBright.opacity(0.25), lineWidth: 1)
-        )
-        .shadow(color: Color.black.opacity(0.45), radius: 18, x: 0, y: 10)
-    }
-
-    // MARK: - Community alert
-
-    private var communityAlert: some View {
-        ZStack {
-            Color.black.opacity(0.65)
-                .ignoresSafeArea()
-                .onTapGesture {
-                    withAnimation(.spring(response: 0.3, dampingFraction: 0.7)) {
-                        showCommunityAlert = false
-                    }
-                }
-
-            VStack(spacing: 0) {
-                VStack(spacing: 8) {
-                    Image(systemName: "person.3.fill")
-                        .font(.system(size: 28))
-                        .foregroundStyle(AppTheme.gamingBlueBright)
-                        .padding(.top, 8)
-                    Text("Tham gia cộng đồng")
-                        .font(.system(size: 18, weight: .bold))
-                        .foregroundStyle(Color(hex: 0xF5F5F4))
-                    Text("Vui lòng chọn kênh Telegram để nhận key và hỗ trợ.")
-                        .font(.system(size: 13))
-                        .foregroundStyle(Color(hex: 0xB6B8BC))
-                        .multilineTextAlignment(.center)
-                        .padding(.horizontal, 24)
-                }
-                .padding(.vertical, 20)
-
-                Rectangle().fill(Color(hex: 0x3A3D41)).frame(height: 1)
-
-                VStack(spacing: 12) {
-                    communityButton(title: "KEY VN STORE HAX", username: "keyvnstorehax")
-                }
-                .padding(16)
-
-                Rectangle().fill(Color(hex: 0x3A3D41)).frame(height: 1)
-
-                Button {
-                    Haptics.light()
-                    withAnimation(.spring(response: 0.3, dampingFraction: 0.7)) {
-                        showCommunityAlert = false
-                    }
-                } label: {
-                    Text("Đóng")
-                        .font(.system(size: 15, weight: .semibold))
-                        .foregroundStyle(Color(hex: 0xC7C9CC))
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 16)
-                }
-            }
-            .background(Color(hex: 0x222426))
-            .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: 24, style: .continuous)
-                    .stroke(Color(hex: 0x3A3D41), lineWidth: 1)
-            )
-            .shadow(color: Color.black.opacity(0.55), radius: 35, x: 0, y: 15)
-            .padding(.horizontal, 28)
-        }
-    }
-
-    private func communityButton(title: String, username: String) -> some View {
-        Button {
-            Haptics.light()
-            NovaXDeveloperDirectory.openTelegram(username)
-            withAnimation(.spring(response: 0.3, dampingFraction: 0.7)) {
-                showCommunityAlert = false
-            }
-        } label: {
-            HStack(spacing: 8) {
-                Image(systemName: "paperplane.fill")
-                Text(title)
-            }
-            .font(.system(size: 15, weight: .bold))
-            .foregroundStyle(Color(hex: 0xF5F5F4))
-            .frame(maxWidth: .infinity)
-            .padding(.vertical, 14)
-            .background(Color(hex: 0x1B1D1F))
-            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .stroke(Color(hex: 0x3A3D41), lineWidth: 1)
-            )
-        }
-        .buttonStyle(GamingPressButtonStyle(scale: 0.985))
     }
 
     // MARK: - Loading sequence (Hiệu ứng load từ từ + thanh tiến trình mượt mà)

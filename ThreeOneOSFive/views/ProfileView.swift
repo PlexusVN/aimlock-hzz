@@ -44,11 +44,6 @@ struct ProfileView: View {
                         .opacity(appear ? 1 : 0)
                         .offset(y: appear ? 0 : 12)
 
-                    // 5. Nhà phát triển
-                    developerCard
-                        .opacity(appear ? 1 : 0)
-                        .offset(y: appear ? 0 : 12)
-
                     Spacer().frame(height: 120)
                 }
                 .padding(.horizontal, 16)
@@ -513,58 +508,6 @@ struct ProfileView: View {
                 .stroke(AppTheme.gamingBorderGradient.opacity(0.45), lineWidth: 1)
         )
         .shadow(color: Color.black.opacity(0.06), radius: 18, x: 0, y: 8)
-    }
-
-    // MARK: - Developer card
-
-    private var developerCard: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 13) {
-                ZStack {
-                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .fill(
-                            LinearGradient(
-                                colors: [AppTheme.gamingBlue.opacity(0.28), AppTheme.gamingViolet.opacity(0.20)],
-                                startPoint: .topLeading,
-                                endPoint: .bottomTrailing
-                            )
-                        )
-                        .frame(width: 42, height: 42)
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                .stroke(AppTheme.gamingBorderGradient.opacity(0.6), lineWidth: 1)
-                        )
-                    Image(systemName: "person.fill")
-                        .font(.system(size: 18, weight: .medium))
-                        .foregroundStyle(AppTheme.gamingBlueBright)
-                }
-
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("NHÀ PHÁT TRIỂN")
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(AppTheme.gamingText)
-                    Text("Aimlock Hzz Developer")
-                        .font(.system(size: 12))
-                        .foregroundStyle(AppTheme.grey500)
-                }
-                Spacer()
-            }
-
-            Rectangle()
-                .fill(AppTheme.grey200)
-                .frame(height: 1)
-                .padding(.vertical, 16)
-
-            DeveloperContactsList()
-        }
-        .padding(20)
-        .background(AppTheme.paperRaised)
-        .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 24, style: .continuous)
-                .stroke(AppTheme.gamingBorderGradient.opacity(0.45), lineWidth: 1)
-        )
-        .shadow(color: Color.black.opacity(0.05), radius: 14, x: 0, y: 6)
     }
 
     // MARK: - Logout modal

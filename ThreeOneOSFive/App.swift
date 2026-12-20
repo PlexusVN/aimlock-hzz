@@ -512,49 +512,7 @@ struct UpdateRequiredView: View {
                 .buttonStyle(PressableButtonStyle())
                 .padding(.horizontal, 40)
                 .padding(.top, 16)
-
-                developerCard
-                    .padding(.horizontal, 40)
-                    .padding(.top, 24)
             }
         }
-    }
-
-    private var developerCard: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 8) {
-                ZStack {
-                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .stroke(AppTheme.ink, lineWidth: 1)
-                        .background(AppTheme.paperRaised)
-                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                        .frame(width: 42, height: 42)
-                    Image(systemName: "person.fill")
-                        .font(.system(size: 18, weight: .medium))
-                        .foregroundColor(AppTheme.ink)
-                }
-
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("NHÀ PHÁT TRIỂN")
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundColor(AppTheme.ink)
-                    Text("Liên hệ hỗ trợ tải bản cập nhật")
-                        .font(.system(size: 11))
-                        .foregroundColor(AppTheme.grey500)
-                }
-                Spacer()
-            }
-
-            Rectangle().fill(AppTheme.grey200).frame(height: 1).padding(.vertical, 16)
-
-            DeveloperContactsList()
-        }
-        .padding(16)
-        .background(AppTheme.paperRaised)
-        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .stroke(AppTheme.grey200, lineWidth: 1)
-        )
     }
 }

@@ -487,8 +487,6 @@ private struct DashboardView: View {
             infoRow(label: "Phiên bản", value: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0", icon: "tag")
             divider
             infoRow(label: "Build Number", value: Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "1", icon: "number")
-            divider
-            infoRow(label: "Developer", value: "Minh Khải & Sơn Dev", icon: "person.fill")
         }
         .padding(16)
         .background(cardBackground)
