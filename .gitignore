@@ -39,11 +39,10 @@ DerivedData/
 !/Tests/Fixtures/
 /Tests/Fixtures/*
 !/Tests/Fixtures/artifact_crypto_v1.json
-!/Tests/Fixtures/artifact_crypto_generic_v1.json
-!/Tests/Fixtures/catalog-generic/
-/Tests/Fixtures/catalog-generic/*
-!/Tests/Fixtures/catalog-generic/catalog.json
-!/Tests/Fixtures/catalog-generic/1004.3105
+!/Tests/Fixtures/package_target_policy.json
+!/Tests/Fixtures/catalog-custom/
+!/Tests/Fixtures/catalog-custom/*
+!/Tests/generate_custom_catalog_fixture.js
 /CONTRIBUTING.md
 /SECURITY.md
 
