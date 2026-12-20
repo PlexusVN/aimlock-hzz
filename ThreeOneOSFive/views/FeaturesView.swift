@@ -1,10 +1,17 @@
 import SwiftUI
 
+private let featureFileNamePattern = try! NSRegularExpression(
+    pattern: #"(?i)\.(?:3105|bin|dat|bytes|plist|json|zip|ipa|dylib|txt|xml|db|sqlite|pak|obb|assetbundle)\b"#)
+private let featureTechnicalWordsPattern = try! NSRegularExpression(
+    pattern: #"(?i)(?:\b3105\b|\bpatch\b|\bfile\b|\btệp\b)"#)
+
 private func userFacingFeatureText(_ raw: String, fallback: String) -> String {
-    let hiddenTerms = [".3105", "3105", "patch", "file", "tệp"]
-    let cleaned = hiddenTerms.reduce(raw) { value, term in
-        value.replacingOccurrences(of: term, with: "", options: .caseInsensitive)
-    }
+    // Catalog labels are presentation data. Technical paths/URLs and names of
+    // internal storage formats never belong in the customer interface.
+    guard !raw.contains("/"), !raw.contains("\\"), !raw.contains("://") else { return fallback }
+    let range = NSRange(raw.startIndex..<raw.endIndex, in: raw)
+    guard featureFileNamePattern.firstMatch(in: raw, range: range) == nil else { return fallback }
+    let cleaned = featureTechnicalWordsPattern.stringByReplacingMatches(in: raw, range: range, withTemplate: "")
     let normalized = cleaned
         .split(whereSeparator: { $0.isWhitespace })
         .joined(separator: " ")
@@ -16,19 +23,10 @@ struct FeaturesView: View {
     @EnvironmentObject private var service: FeaturePatchService
     @EnvironmentObject private var authManager: AuthManager
     @ObservedObject private var protectedDownloads = ProtectedDownloadService.shared
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.scenePhase) private var scenePhase
     @State private var selectedCategoryID: Int?
     @State private var showCategoryPicker = false
     @State private var activeToast: ToastInfo?
     @State private var contentVisible = false
-    @State private var workingActionID: String?
-    @State private var actionTask: Task<Void, Never>?
-    @State private var pendingRestore: FeatureRestoreReview?
-
-    private var actionsBlocked: Bool {
-        workingActionID != nil || service.patchOperationInProgress || pendingRestore != nil || !service.presentationReady
-    }
 
     var body: some View {
         NavigationStack {
@@ -36,7 +34,7 @@ struct FeaturesView: View {
                 GamingBackdrop()
 
                 ScrollView {
-                    VStack(spacing: 16) {
+                    LazyVStack(spacing: 20) {
                         categoryPanel
                         patchPanel
                     }
@@ -44,73 +42,34 @@ struct FeaturesView: View {
                     .padding(.top, 8)
                     .padding(.bottom, 120)
                     .opacity(contentVisible ? 1 : 0)
-                    .offset(y: contentVisible || reduceMotion ? 0 : 10)
-                    .animation(.easeOut(duration: reduceMotion ? 0.12 : 0.28), value: contentVisible)
+                    .offset(y: contentVisible ? 0 : 16)
+                    .animation(.easeOut(duration: 0.42), value: contentVisible)
                 }
             }
-            .appVideoNavigationSurface()
             .navigationTitle("Chức năng")
             .navigationBarTitleDisplayMode(.inline)
             .tint(AppTheme.gamingBlueBright)
-            .toolbar {
-                if let showSystemDashboard = showSystemDashboard {
-                    ToolbarItem(placement: .navigationBarTrailing) {
-                        Button {
-                            Haptics.soft()
-                            showSystemDashboard.wrappedValue = true
-                        } label: {
-                            Image(systemName: "gearshape.fill")
-                                .font(.system(size: 15, weight: .bold))
-                                .foregroundColor(AppTheme.gamingBlueBright)
-                                .frame(width: 32, height: 32)
-                                .background(AppTheme.gamingSurface, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                                .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).stroke(AppTheme.gamingBorder, lineWidth: 1))
-                        }
-                    }
-                }
-            }
             .refreshable { await service.syncFromServer(auth: authManager) }
             .onAppear {
-                service.refreshRecoveryItems()
-                if selectedCategoryID == nil, let first = service.categories.first {
+                if !service.categories.contains(where: { $0.id == selectedCategoryID }), let first = service.categories.first {
                     selectedCategoryID = first.id
                 }
-                service.preloadCategoryImages()
-                withAnimation(.easeOut(duration: reduceMotion ? 0.12 : 0.28)) {
+                withAnimation(.easeOut(duration: 0.42)) {
                     contentVisible = true
                 }
             }
             .onChange(of: service.categories, perform: { categories in
-                if selectedCategoryID == nil, let first = categories.first {
-                    selectedCategoryID = first.id
+                if !categories.contains(where: { $0.id == selectedCategoryID }) {
+                    selectedCategoryID = categories.first?.id
                 }
-                service.preloadCategoryImages()
             })
-            .onChange(of: scenePhase) { phase in
-                if phase == .active { service.refreshRecoveryItems() }
-            }
+            .task(id: service.applicationRevision) { await service.refreshDisplayStates() }
         }
         .glassToast(toast: $activeToast)
-        .sheet(item: $pendingRestore) { review in
-            RestoreReviewSheet(review: review,
-                               canConfirm: !service.patchOperationInProgress,
-                               onCancel: { pendingRestore = nil },
-                               onConfirm: { confirmRestore(review) })
-        }
-        .onChange(of: authManager.authenticationRevision) { _ in
-            // A confirmation and queued UI intent belong to the requesting
-            // session. The service independently validates its revision/token.
-            pendingRestore = nil
-            actionTask?.cancel()
-        }
-        .onDisappear {
-            actionTask?.cancel()
-            pendingRestore = nil
-        }
         .overlay {
             if showCategoryPicker {
                 ZStack {
-                    Color.black.opacity(0.82)
+                    Color.black.opacity(0.72)
                         .ignoresSafeArea()
                         .onTapGesture {
                             withAnimation(.spring(response: 0.3, dampingFraction: 0.7)) {
@@ -127,42 +86,52 @@ struct FeaturesView: View {
         .preferredColorScheme(.dark)
     }
 
-    // MARK: - Category selection
+    // MARK: - Category Panel
 
     private var categoryPanel: some View {
         VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 7) {
+            HStack(spacing: 8) {
                 Image(systemName: "gamecontroller.fill")
-                    .font(.system(size: 12, weight: .semibold))
-                Text("DANH MỤC")
-                    .font(.system(size: 11, weight: .bold))
-                    .tracking(1.1)
+                    .font(.system(size: 14, weight: .bold))
+                    .foregroundColor(AppTheme.gamingBlueBright)
+                    .shadow(color: AppTheme.gamingBlueBright.opacity(0.4), radius: 4)
+                Text("Danh mục")
+                    .font(.system(size: 15, weight: .bold, design: .rounded))
+                    .foregroundColor(AppTheme.gamingText)
                 Spacer()
-                Text(String(format: "%02d", service.categories.count))
-                    .font(.system(size: 11, weight: .semibold, design: .monospaced))
             }
-            .foregroundStyle(AppTheme.gamingTextSecondary)
 
             if service.categories.isEmpty {
-                HStack(spacing: 10) {
-                    if protectedDownloads.accessNotice == nil {
-                        ProgressView().tint(AppTheme.gamingText)
-                    } else {
-                        AimlockReticleIcon().frame(width: 24, height: 24)
+                HStack {
+                    Spacer()
+                    VStack(spacing: 8) {
+                        if protectedDownloads.accessNotice == nil {
+                            ProgressView()
+                                .tint(AppTheme.gamingBlueBright)
+                        }
+                        Text(protectedDownloads.accessNotice == nil ? "Đang chuẩn bị..." : "Chưa thể tải danh mục. Hãy thử lại sau.")
+                            .font(.system(size: 12, design: .monospaced))
+                            .foregroundColor(AppTheme.gamingText.opacity(protectedDownloads.accessNotice == nil ? 0.3 : 0.8))
+                            .multilineTextAlignment(.center)
                     }
-                    Text(protectedDownloads.accessNotice ?? "Đang chuẩn bị...")
-                        .font(.system(size: 12))
-                        .foregroundStyle(AppTheme.gamingTextSecondary)
-                        .fixedSize(horizontal: false, vertical: true)
+                    .padding(.vertical, 16)
+                    Spacer()
                 }
-                .frame(maxWidth: .infinity, minHeight: 64, alignment: .leading)
             } else {
                 categorySelect
             }
         }
-        .padding(14)
-        .background(AppTheme.gamingSurface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(AppTheme.gamingBorder, lineWidth: 1))
+        .padding(16)
+        .background(
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .fill(AppTheme.gamingSurface.opacity(0.65))
+                .background(RoundedRectangle(cornerRadius: 18, style: .continuous).fill(.ultraThinMaterial))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 18, style: .continuous)
+                        .stroke(AppTheme.gamingBorderGradient, lineWidth: 1.2)
+                )
+                .shadow(color: AppTheme.gamingBlueBright.opacity(0.12), radius: 20, y: 8)
+        )
     }
 
     private var categorySelect: some View {
@@ -173,42 +142,83 @@ struct FeaturesView: View {
             }
         } label: {
             HStack(spacing: 12) {
-                if let category = selectedCategory {
-                    categoryArtwork(category, size: 44)
-                } else {
-                    AimlockReticleIcon()
-                        .frame(width: 24, height: 24)
-                        .frame(width: 44, height: 44)
-                        .background(AppTheme.gamingSurfaceRaised, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                }
+                ZStack {
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .fill(
+                            LinearGradient(
+                                colors: [AppTheme.gamingBlueBright.opacity(0.2), AppTheme.gamingViolet.opacity(0.2)],
+                                startPoint: .topLeading,
+                                endPoint: .bottomTrailing
+                            )
+                        )
 
-                VStack(alignment: .leading, spacing: 5) {
-                    Text(selectedCategory.map { userFacingFeatureText($0.name, fallback: "Danh mục") } ?? "Chọn danh mục")
-                        .font(.system(size: 16, weight: .bold))
-                        .foregroundStyle(AppTheme.gamingText)
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.85)
-                    if selectedCategory != nil {
-                        Text("\(filteredPatches.count) chức năng")
-                            .font(.system(size: 11))
-                            .foregroundStyle(AppTheme.gamingTextSecondary)
+                    if let cat = selectedCategory, let uiImage = service.categoryImage(for: cat.id) {
+                        Image(uiImage: uiImage)
+                            .resizable()
+                            .aspectRatio(contentMode: .fill)
+                            .frame(width: 36, height: 36)
+                            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    } else if let imageURL = selectedCategory?.imageUrl, !imageURL.isEmpty, let url = URL(string: imageURL) {
+                        AsyncImage(url: url) { phase in
+                            switch phase {
+                            case .success(let image):
+                                image.resizable().aspectRatio(contentMode: .fill)
+                            default:
+                                Image(systemName: selectedCategory?.icon.isEmpty == false ? selectedCategory!.icon : "gamecontroller.fill")
+                                    .font(.system(size: 16, weight: .medium))
+                                    .foregroundColor(AppTheme.gamingBlueBright)
+                            }
+                        }
+                        .frame(width: 36, height: 36)
+                        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    } else {
+                        Image(systemName: selectedCategory?.icon.isEmpty == false ? selectedCategory!.icon : "square.grid.2x2.fill")
+                            .font(.system(size: 16, weight: .medium))
+                            .foregroundColor(AppTheme.gamingBlueBright)
                     }
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
+                .frame(width: 36, height: 36)
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(selectedCategory.map { userFacingFeatureText($0.name, fallback: "Danh mục") } ?? "Chọn danh mục")
+                        .font(.system(size: 14, weight: .semibold, design: .rounded))
+                        .foregroundColor(selectedCategory != nil ? AppTheme.gamingText : AppTheme.gamingText.opacity(0.4))
+
+                    if selectedCategory != nil {
+                        Text("\(filteredPatches.count) chức năng")
+                            .font(.system(size: 11, design: .monospaced))
+                            .foregroundColor(AppTheme.gamingBlueBright.opacity(0.7))
+                    }
+                }
+
+                Spacer()
 
                 Image(systemName: "chevron.down")
-                    .font(.system(size: 11, weight: .bold))
-                    .foregroundStyle(AppTheme.gamingText)
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundColor(AppTheme.gamingBlueBright.opacity(0.7))
                     .rotationEffect(.degrees(showCategoryPicker ? 180 : 0))
-                    .frame(width: 28, height: 28)
-                    .background(AppTheme.gamingSurfaceRaised, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    .animation(.spring(response: 0.3), value: showCategoryPicker)
             }
-            .padding(12)
-            .background(AppTheme.gamingBackgroundRaised, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).stroke(AppTheme.gamingBorder.opacity(0.75), lineWidth: 1))
+            .padding(.horizontal, 14)
+            .padding(.vertical, 14)
+            .background(
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .fill(AppTheme.gamingBackgroundRaised.opacity(0.6))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .stroke(
+                                LinearGradient(
+                                    colors: [AppTheme.gamingBlueBright.opacity(0.35), AppTheme.gamingViolet.opacity(0.2)],
+                                    startPoint: .topLeading,
+                                    endPoint: .bottomTrailing
+                                ),
+                                lineWidth: 1
+                            )
+                    )
+            )
+            .shadow(color: AppTheme.gamingBlueBright.opacity(0.08), radius: 8, y: 2)
         }
-        .buttonStyle(GamingPressButtonStyle(scale: 0.985))
-        .accessibilityLabel("Chọn danh mục")
+        .buttonStyle(GamingPressButtonStyle(scale: 0.98))
     }
 
     private var selectedCategory: PatchCategory? {
@@ -216,44 +226,17 @@ struct FeaturesView: View {
         return service.categories.first { $0.id == id }
     }
 
-    @ViewBuilder
-    private func categoryArtwork(_ category: PatchCategory, size: CGFloat) -> some View {
-        ZStack {
-            AppTheme.gamingSurfaceRaised
-            if let uiImage = service.displayCategoryImage(for: category.id) {
-                Image(uiImage: uiImage).resizable().scaledToFill()
-            } else {
-                Image(systemName: category.icon.isEmpty ? "gamecontroller.fill" : category.icon)
-                    .font(.system(size: size * 0.43, weight: .semibold))
-                    .foregroundStyle(AppTheme.gamingText)
-            }
-        }
-        .frame(width: size, height: size)
-        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).stroke(Color.white.opacity(0.14), lineWidth: 1))
-        .accessibilityHidden(true)
-    }
-
     private var customCategoryPicker: some View {
         VStack(spacing: 0) {
-            HStack(spacing: 10) {
-                Image(systemName: "gamecontroller.fill")
-                    .font(.system(size: 17, weight: .semibold))
-                VStack(alignment: .leading, spacing: 3) {
-                    Text("Chọn danh mục").font(.system(size: 17, weight: .bold))
-                    Text("\(service.categories.count) danh mục")
-                        .font(.system(size: 11))
-                        .foregroundStyle(AppTheme.gamingTextSecondary)
-                }
-                Spacer()
-            }
-            .foregroundStyle(AppTheme.gamingText)
-            .padding(18)
+            Text("Chọn danh mục")
+                .font(.system(size: 16, weight: .bold, design: .rounded))
+                .foregroundColor(AppTheme.gamingText)
+                .padding(.vertical, 18)
 
-            Divider().overlay(AppTheme.gamingBorder)
+            Divider().background(Color.white.opacity(0.1))
 
             ScrollView {
-                VStack(spacing: 8) {
+                LazyVStack(spacing: 12) {
                     ForEach(service.categories) { cat in
                         Button {
                             Haptics.selection()
@@ -262,120 +245,208 @@ struct FeaturesView: View {
                                 showCategoryPicker = false
                             }
                         } label: {
-                            HStack(spacing: 12) {
-                                categoryArtwork(cat, size: 42)
+                            HStack(spacing: 14) {
+                                ZStack {
+                                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                        .fill(
+                                            LinearGradient(
+                                                colors: [AppTheme.gamingBlueBright.opacity(0.2), AppTheme.gamingViolet.opacity(0.2)],
+                                                startPoint: .topLeading,
+                                                endPoint: .bottomTrailing
+                                            )
+                                        )
+
+                                    if let uiImage = service.categoryImage(for: cat.id) {
+                                        Image(uiImage: uiImage)
+                                            .resizable()
+                                            .aspectRatio(contentMode: .fill)
+                                            .frame(width: 42, height: 42)
+                                            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                                    } else if !cat.imageUrl.isEmpty, let url = URL(string: cat.imageUrl) {
+                                        AsyncImage(url: url) { phase in
+                                            switch phase {
+                                            case .success(let image):
+                                                image.resizable().aspectRatio(contentMode: .fill)
+                                            default:
+                                                Image(systemName: cat.icon.isEmpty ? "gamecontroller.fill" : cat.icon)
+                                                    .foregroundColor(AppTheme.gamingBlueBright)
+                                            }
+                                        }
+                                        .frame(width: 42, height: 42)
+                                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                                    } else {
+                                        Image(systemName: cat.icon.isEmpty ? "gamecontroller.fill" : cat.icon)
+                                            .font(.system(size: 20, weight: .medium))
+                                            .foregroundColor(AppTheme.gamingBlueBright)
+                                    }
+                                }
+                                .frame(width: 42, height: 42)
+
                                 Text(userFacingFeatureText(cat.name, fallback: "Danh mục"))
-                                    .font(.system(size: 15, weight: .semibold))
-                                    .foregroundStyle(AppTheme.gamingText)
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                                if selectedCategoryID == cat.id {
-                                    AimlockReticleIcon().frame(width: 22, height: 22)
-                                        .foregroundStyle(AppTheme.gamingText)
-                                } else {
-                                    Image(systemName: "chevron.right")
-                                        .font(.system(size: 11, weight: .semibold))
-                                        .foregroundStyle(AppTheme.gamingTextSecondary)
+                                    .font(.system(size: 15, weight: .semibold, design: .rounded))
+                                    .foregroundColor(AppTheme.gamingText)
+
+                                Spacer()
+
+                                ZStack {
+                                    Circle()
+                                        .stroke(selectedCategoryID == cat.id ? AppTheme.gamingBlueBright : Color.white.opacity(0.2), lineWidth: 2)
+                                        .frame(width: 22, height: 22)
+
+                                    if selectedCategoryID == cat.id {
+                                        Circle()
+                                            .fill(AppTheme.gamingBlueBright)
+                                            .frame(width: 12, height: 12)
+                                            .shadow(color: AppTheme.gamingBlueBright.opacity(0.8), radius: 6)
+                                    }
                                 }
                             }
                             .padding(12)
-                            .background(selectedCategoryID == cat.id ? AppTheme.gamingSurfaceRaised : AppTheme.gamingBackgroundRaised,
-                                        in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                            .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                .stroke(selectedCategoryID == cat.id ? AppTheme.grey400 : AppTheme.gamingBorder, lineWidth: 1))
+                            .background(
+                                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                                    .fill(
+                                        selectedCategoryID == cat.id
+                                            ? LinearGradient(colors: [AppTheme.gamingBlueBright.opacity(0.18), AppTheme.gamingViolet.opacity(0.18)], startPoint: .topLeading, endPoint: .bottomTrailing)
+                                            : LinearGradient(colors: [Color.white.opacity(0.03), Color.white.opacity(0.03)], startPoint: .topLeading, endPoint: .bottomTrailing)
+                                    )
+                            )
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                                    .stroke(
+                                        selectedCategoryID == cat.id
+                                            ? AppTheme.gamingBorderGradient
+                                            : LinearGradient(colors: [Color.white.opacity(0.06), Color.white.opacity(0.02)], startPoint: .topLeading, endPoint: .bottomTrailing),
+                                        lineWidth: 1
+                                    )
+                            )
                         }
-                        .buttonStyle(GamingPressButtonStyle(scale: 0.985))
+                        .buttonStyle(GamingPressButtonStyle(scale: 0.98))
                     }
                 }
-                .padding(14)
+                .padding(16)
             }
             .frame(maxHeight: 350)
 
-            Divider().overlay(AppTheme.gamingBorder)
+            Divider().background(Color.white.opacity(0.1))
+
             Button {
                 Haptics.soft()
-                withAnimation(AppTheme.gamingTabSpring) { showCategoryPicker = false }
+                withAnimation(AppTheme.gamingTabSpring) {
+                    showCategoryPicker = false
+                }
             } label: {
                 Text("Hủy")
-                    .font(.system(size: 14, weight: .semibold))
-                    .foregroundStyle(AppTheme.gamingTextSecondary)
-                    .frame(maxWidth: .infinity, minHeight: 48)
+                    .font(.system(size: 15, weight: .bold))
+                    .foregroundColor(AppTheme.gamingText.opacity(0.6))
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 16)
             }
         }
-        .background(AppTheme.gamingSurface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(AppTheme.grey400.opacity(0.6), lineWidth: 1))
-        .shadow(color: Color.black.opacity(0.35), radius: 24, y: 12)
+        .background(
+            RoundedRectangle(cornerRadius: 24, style: .continuous)
+                .fill(AppTheme.gamingSurface.opacity(0.92))
+                .background(RoundedRectangle(cornerRadius: 24, style: .continuous).fill(.ultraThinMaterial))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 24, style: .continuous)
+                .stroke(AppTheme.gamingBorderGradient, lineWidth: 1.5)
+        )
+        .shadow(color: AppTheme.gamingBlueBright.opacity(0.25), radius: 35, x: 0, y: 15)
         .padding(.horizontal, 24)
     }
 
-    // MARK: - Functions
+    // MARK: - Patch Panel
 
     private var patchPanel: some View {
         VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 9) {
-                AimlockReticleIcon().frame(width: 20, height: 20)
-                    .foregroundStyle(AppTheme.gamingText)
+            HStack(spacing: 8) {
+                Image(systemName: "wand.and.stars")
+                    .font(.system(size: 14, weight: .bold))
+                    .foregroundColor(AppTheme.gamingBlueBright)
+                    .shadow(color: AppTheme.gamingBlueBright.opacity(0.4), radius: 4)
                 Text("Chức năng")
-                    .font(.system(size: 17, weight: .bold))
-                    .foregroundStyle(AppTheme.gamingText)
+                    .font(.system(size: 15, weight: .bold, design: .rounded))
+                    .foregroundColor(AppTheme.gamingText)
                 Spacer()
-                Text(String(format: "%02d", filteredPatches.count))
-                    .font(.system(size: 11, weight: .semibold, design: .monospaced))
-                    .foregroundStyle(AppTheme.gamingTextSecondary)
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 5)
-                    .background(AppTheme.gamingSurface, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-                    .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).stroke(AppTheme.gamingBorder, lineWidth: 1))
+                Text("\(filteredPatches.count)")
+                    .font(.system(size: 12, weight: .heavy, design: .monospaced))
+                    .foregroundColor(AppTheme.gamingBlueBright)
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 4)
+                    .background(
+                        Capsule()
+                            .fill(
+                                LinearGradient(
+                                    colors: [AppTheme.gamingBlueBright.opacity(0.2), AppTheme.gamingViolet.opacity(0.2)],
+                                    startPoint: .topLeading,
+                                    endPoint: .bottomTrailing
+                                )
+                            )
+                            .overlay(
+                                Capsule().stroke(AppTheme.gamingBlueBright.opacity(0.4), lineWidth: 1)
+                            )
+                    )
             }
-            .padding(.horizontal, 2)
 
             if service.isLoading && service.patches.isEmpty {
-                HStack(spacing: 10) {
-                    ProgressView().tint(AppTheme.gamingText)
-                    Text("Đang chuẩn bị chức năng...")
-                        .font(.system(size: 12))
-                        .foregroundStyle(AppTheme.gamingTextSecondary)
+                HStack {
+                    Spacer()
+                    VStack(spacing: 12) {
+                        ProgressView()
+                            .tint(AppTheme.gamingBlueBright)
+                        Text("Đang chuẩn bị chức năng...")
+                            .font(.system(size: 12, design: .monospaced))
+                            .foregroundColor(AppTheme.gamingText.opacity(0.3))
+                    }
+                    .padding(.vertical, 40)
+                    Spacer()
                 }
-                .frame(maxWidth: .infinity, minHeight: 92)
-                .background(AppTheme.gamingSurface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
             } else if filteredPatches.isEmpty {
                 emptyState
             } else {
                 LazyVStack(spacing: 10) {
                     ForEach(filteredPatches, id: \.downloadIdentity) { patch in
-                        PatchCardView(patch: patch, service: service,
-                                      isWorking: workingActionID == "patch:\(patch.downloadIdentity)",
-                                      actionsBlocked: actionsBlocked,
-                                      onToggle: { togglePatch(patch) })
+                        PatchCardView(patch: patch, service: service, auth: authManager, activeToast: $activeToast)
                     }
                 }
             }
         }
+        .padding(16)
+        .background(
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .fill(AppTheme.gamingSurface.opacity(0.65))
+                .background(RoundedRectangle(cornerRadius: 18, style: .continuous).fill(.ultraThinMaterial))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 18, style: .continuous)
+                        .stroke(AppTheme.gamingBorderGradient, lineWidth: 1.2)
+                )
+                .shadow(color: AppTheme.gamingBlueBright.opacity(0.12), radius: 20, y: 8)
+        )
     }
 
     private var emptyState: some View {
-        VStack(spacing: 10) {
-            AimlockReticleIcon().frame(width: 34, height: 34)
-                .foregroundStyle(AppTheme.grey400)
+        VStack(spacing: 14) {
+            Image(systemName: "wand.and.stars")
+                .font(.system(size: 36, weight: .medium))
+                .foregroundColor(AppTheme.gamingBlueBright.opacity(0.3))
             Text(service.catalogError == nil ? "Chưa có chức năng nào" : "Không thể tải danh sách chức năng")
-                .font(.system(size: 14, weight: .semibold))
-                .foregroundStyle(AppTheme.gamingText)
-            Text(service.catalogError ?? "Đang chuẩn bị chức năng...")
-                .font(.system(size: 12))
-                .foregroundStyle(AppTheme.gamingTextSecondary)
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundColor(AppTheme.gamingText.opacity(0.5))
+            Text(service.catalogError == nil ? "Đang chuẩn bị chức năng..." : "Hãy kiểm tra kết nối rồi thử tải lại.")
+                .font(.system(size: 12, design: .monospaced))
+                .foregroundColor(AppTheme.gamingText.opacity(0.25))
                 .multilineTextAlignment(.center)
             if service.catalogError != nil {
                 Button("Thử tải lại") {
                     Task { await service.syncFromServer(auth: authManager) }
                 }
                 .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(AppTheme.gamingText)
+                .foregroundColor(AppTheme.gamingBlueBright)
                 .disabled(service.isLoading)
             }
         }
         .frame(maxWidth: .infinity)
-        .padding(24)
-        .background(AppTheme.gamingSurface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(AppTheme.gamingBorder, lineWidth: 1))
+        .padding(.vertical, 40)
     }
 
     private var filteredPatches: [PatchItem] {
@@ -384,420 +455,271 @@ struct FeaturesView: View {
         }
         return service.patches
     }
-
-    // All cards share one UI operation state. Changing category can replace a
-    // card, but it cannot recreate an enabled button while its write is active.
-    private func togglePatch(_ patch: PatchItem) {
-        guard !actionsBlocked else { return }
-        if service.presentation(for: patch).enabled {
-            beginRestore(.patch(patch))
-            return
-        }
-        Haptics.medium()
-        let requestedRevision = authManager.authenticationRevision
-        workingActionID = "patch:\(patch.downloadIdentity)"
-        actionTask = Task { @MainActor in
-            defer { workingActionID = nil; actionTask = nil }
-            do {
-                try await service.applyPatch(patch, auth: authManager)
-                showSuccess(title: "Bật chức năng thành công", message: "Chức năng đang bật.")
-            } catch {
-                if service.independentCatalogToggles {
-                    showFailure(error, title: "Không thể bật chức năng")
-                    return
-                }
-                if let projectID = PatchRestoreError.unassociatedProjectID(error), !Task.isCancelled,
-                   authManager.authenticationRevision == requestedRevision {
-                    do {
-                        guard let item = service.recoveryItems.first(where: { $0.projectID == projectID }) else {
-                            throw PatchRestoreError.missingReceipt
-                        }
-                        let confirmation = try await service.inspectRecoveryRestore(item, auth: authManager)
-                        try Task.checkCancellation()
-                        guard authManager.authenticationRevision == requestedRevision else { return }
-                        pendingRestore = FeatureRestoreReview(target: .recovery(item),
-                            confirmation: confirmation, requestedRevision: requestedRevision,
-                            reenablePatch: patch)
-                    } catch { showFailure(error, title: "Chưa thể kiểm tra bản khôi phục") }
-                    return
-                }
-                if PatchRestoreError.requiresRestoreReview(error), !Task.isCancelled,
-                   authManager.authenticationRevision == requestedRevision {
-                    do {
-                        let confirmation = try await service.inspectPatchRestore(patch, auth: authManager)
-                        try Task.checkCancellation()
-                        guard authManager.authenticationRevision == requestedRevision else { return }
-                        // A pending OFF also requires recovery when the files
-                        // have not changed. Keep that path reachable through
-                        // this same review instead of stranding the OFF toggle.
-                        pendingRestore = FeatureRestoreReview(target: .patch(patch),
-                            confirmation: confirmation, requestedRevision: requestedRevision,
-                            reenablePatch: patch)
-                        return
-                    } catch {
-                        showFailure(error, title: "Không thể bật chức năng")
-                        return
-                    }
-                }
-                showFailure(error, title: "Không thể bật chức năng")
-            }
-        }
-    }
-
-    private func beginRestore(_ target: FeatureRestoreTarget) {
-        guard !actionsBlocked else { return }
-        Haptics.medium()
-        let requestedRevision = authManager.authenticationRevision
-        workingActionID = target.actionID
-        actionTask = Task { @MainActor in
-            defer { workingActionID = nil; actionTask = nil }
-            do {
-                if service.independentCatalogToggles {
-                    try await restore(target, confirmation: nil)
-                    showSuccess(title: "Đã tắt chức năng", message: "Chức năng đang tắt.")
-                    return
-                }
-                let confirmation: PatchRestoreConfirmation
-                switch target {
-                case .patch(let patch):
-                    confirmation = try await service.inspectPatchRestore(patch, auth: authManager)
-                case .recovery(let item):
-                    confirmation = try await service.inspectRecoveryRestore(item, auth: authManager)
-                }
-                try Task.checkCancellation()
-                if service.independentCatalogToggles || confirmation.changedPaths.isEmpty {
-                    try await restore(target, confirmation: confirmation)
-                    showRestoreSuccess()
-                } else {
-                    pendingRestore = FeatureRestoreReview(target: target, confirmation: confirmation,
-                                                          requestedRevision: requestedRevision)
-                }
-            } catch {
-                if !FeaturePatchService.isPatchOperationCancellation(error) { recordOffFailure(target, requestedRevision: requestedRevision) }
-                showFailure(error, title: "Không thể khôi phục")
-            }
-        }
-    }
-
-    private func confirmRestore(_ review: FeatureRestoreReview) {
-        guard workingActionID == nil, !service.patchOperationInProgress,
-              pendingRestore?.id == review.id else { return }
-        pendingRestore = nil
-        workingActionID = review.target.actionID
-        actionTask = Task { @MainActor in
-            defer { workingActionID = nil; actionTask = nil }
-            do {
-                // The service binds this review to receipt, authentication and
-                // inspected bytes; a later change requires another inspection.
-                if let patch = review.reenablePatch {
-                    if case .recovery = review.target {
-                        // This receipt has no catalog binding. Restore it as
-                        // its own operation; do not reassign or delete history.
-                        try await restore(review.target, confirmation: review.confirmation)
-                        try Task.checkCancellation()
-                        guard authManager.authenticationRevision == review.requestedRevision else {
-                            throw FeaturePatchError.notAuthenticated
-                        }
-                        try await service.applyPatch(patch, auth: authManager)
-                    } else {
-                        try await service.applyPatch(patch, auth: authManager,
-                                                 recoveryConfirmation: review.confirmation)
-                    }
-                    showSuccess(title: "Bật chức năng thành công", message: "Chức năng đang bật.")
-                } else {
-                    try await restore(review.target, confirmation: review.confirmation)
-                    showRestoreSuccess()
-                }
-            } catch {
-                if !FeaturePatchService.isPatchOperationCancellation(error) { recordOffFailure(review.target, requestedRevision: review.requestedRevision) }
-                showFailure(error, title: "Chưa thể khôi phục")
-            }
-        }
-    }
-
-    private func recordOffFailure(_ target: FeatureRestoreTarget, requestedRevision: UInt64) {
-        guard !Task.isCancelled, authManager.authenticationRevision == requestedRevision else { return }
-        switch target {
-        case .patch(let patch):
-            service.recordPatchOffFailure(patch, requestedRevision: requestedRevision, auth: authManager)
-        case .recovery(let item):
-            service.recordRecoveryOffFailure(item, requestedRevision: requestedRevision, auth: authManager)
-        }
-    }
-
-    @MainActor
-    private func restore(_ target: FeatureRestoreTarget, confirmation: PatchRestoreConfirmation?) async throws {
-        switch target {
-        case .patch(let patch):
-            try await service.restorePatch(patch, auth: authManager, confirmation: confirmation)
-        case .recovery(let item):
-            try await service.restoreRecovery(item, auth: authManager, confirmation: confirmation)
-        }
-    }
-
-    private func showRestoreSuccess() {
-        showSuccess(title: "Khôi phục thành công", message: "Đã trả lại dữ liệu đã sao lưu trước lần áp dụng này.")
-    }
-
-    private func showSuccess(title: String, message: String) {
-        guard !Task.isCancelled else { return }
-        Haptics.success()
-        activeToast = ToastInfo(title: title, message: message, isSuccess: true)
-    }
-
-    private func showFailure(_ error: Error, title: String) {
-        guard !Task.isCancelled, !FeaturePatchService.isPatchOperationCancellation(error) else { return }
-        Haptics.error()
-        activeToast = ToastInfo(title: title,
-                              message: (error as? DirectPatchExecutionError)?.errorDescription
-                                ?? "Không hoàn tất được thao tác. Vui lòng kiểm tra quyền truy cập và thử lại.",
-                              isSuccess: false)
-    }
 }
 
-private enum FeatureRestoreTarget {
-    case patch(PatchItem)
-    case recovery(PatchRecoveryItem)
-
-    var actionID: String {
-        switch self {
-        case .patch(let patch): return "patch:\(patch.downloadIdentity)"
-        case .recovery(let item): return "recovery:\(item.projectID.uuidString)"
-        }
-    }
-
-    var title: String {
-        switch self {
-        case .patch(let patch): return patch.name
-        case .recovery(let item): return item.title
-        }
-    }
-}
-
-private struct FeatureRestoreReview: Identifiable {
-    let target: FeatureRestoreTarget
-    let confirmation: PatchRestoreConfirmation
-    let requestedRevision: UInt64
-    var reenablePatch: PatchItem? = nil
-    var id: UUID { confirmation.id }
-}
-
-private struct RestoreReviewSheet: View {
-    let review: FeatureRestoreReview
-    let canConfirm: Bool
-    let onCancel: () -> Void
-    let onConfirm: () -> Void
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            HStack(spacing: 10) {
-                Image(systemName: "exclamationmark.triangle.fill")
-                    .foregroundStyle(AppTheme.statusWarning)
-                Text(review.confirmation.changedPaths.isEmpty ? "Hoàn tất khôi phục" : "Dữ liệu đã thay đổi")
-                    .font(.system(size: 20, weight: .bold))
-                    .foregroundStyle(AppTheme.gamingText)
-            }
-            Text(userFacingFeatureText(review.target.title, fallback: "Chức năng đã áp dụng"))
-                .font(.system(size: 14, weight: .semibold))
-                .foregroundStyle(AppTheme.gamingText)
-            Text(review.confirmation.changedPaths.isEmpty
-                 ? "Gói này còn lịch sử áp dụng chưa khôi phục xong. Xác nhận để trả lại bản sao lưu cũ, sau đó bật lại chức năng."
-                 : "Game hoặc ứng dụng đã sửa các mục dưới đây sau lần bật. Khôi phục sẽ thay thế dữ liệu hiện tại bằng bản sao lưu trước lần áp dụng; các thay đổi mới hơn ở những mục này sẽ mất.")
-                .font(.system(size: 13))
-                .foregroundStyle(AppTheme.gamingTextSecondary)
-                .fixedSize(horizontal: false, vertical: true)
-
-            ScrollView {
-                VStack(alignment: .leading, spacing: 10) {
-                    ForEach(Array(review.confirmation.changedPaths.enumerated()), id: \.offset) { index, path in
-                        HStack(alignment: .top, spacing: 8) {
-                            Text("\(index + 1).")
-                                .foregroundStyle(AppTheme.gamingTextSecondary)
-                            Text("Mục dữ liệu \(index + 1)")
-                                .foregroundStyle(AppTheme.gamingText)
-                                .textSelection(.enabled)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                        .font(.system(size: 11, design: .monospaced))
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                    }
-                }
-                .padding(12)
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(AppTheme.gamingBackgroundRaised, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-
-            Button(role: .destructive, action: onConfirm) {
-                Text(review.reenablePatch == nil ? "Khôi phục bản sao lưu" : "Khôi phục và bật lại")
-                    .font(.system(size: 14, weight: .bold))
-                    .frame(maxWidth: .infinity, minHeight: 48)
-                    .foregroundStyle(AppTheme.gamingBackground)
-                    .background(AppTheme.statusWarning, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-            }
-            .buttonStyle(GamingPressButtonStyle(scale: 0.985))
-            .disabled(!canConfirm)
-            .opacity(canConfirm ? 1 : 0.5)
-            .accessibilityHint("Thay thế các mục đã liệt kê bằng dữ liệu đã sao lưu")
-            .accessibilityIdentifier("restore-confirm")
-
-            Button("Hủy, giữ dữ liệu hiện tại", action: onCancel)
-                .font(.system(size: 14, weight: .semibold))
-                .foregroundStyle(AppTheme.gamingText)
-                .frame(maxWidth: .infinity, minHeight: 44)
-                .accessibilityIdentifier("restore-cancel")
-        }
-        .padding(20)
-        .background(AppTheme.gamingSurface.ignoresSafeArea())
-        .presentationDetents([.large])
-        .presentationDragIndicator(.visible)
-        .preferredColorScheme(.dark)
-    }
-}
-
-// MARK: - Function card
+// MARK: - Patch Card View
 
 struct PatchCardView: View {
     let patch: PatchItem
     @ObservedObject var service: FeaturePatchService
-    let isWorking: Bool
-    let actionsBlocked: Bool
-    let onToggle: () -> Void
+    @ObservedObject var auth: AuthManager
+    private var applicationState: PatchApplicationState { service.displayApplicationState(patch) }
+    private var isApplied: Bool { service.isDisplayToggleOn(patch) }
+    private var isRecoveryPending: Bool { service.isDisplayPendingRestore(patch) }
+    private var isStateReady: Bool { service.isDisplayStateReady(patch) }
+    @State private var isSubmitting = false
+    @State private var operationTask: Task<Void, Never>?
     private var operationProgress: FeaturePatchOperationProgress? {
-        guard service.patchOperation?.identity == "patch:\(patch.downloadIdentity)" else { return nil }
+        guard service.patchOperation?.identity == patch.downloadIdentity else { return nil }
         return service.patchOperation
     }
-    private var presentation: CatalogFeaturePresentation { service.presentation(for: patch) }
-    private var applicationState: PatchApplicationState { presentation.state }
-    private var isEnabled: Bool { presentation.enabled }
-    private var needsRecovery: Bool { applicationState.requiresRestore && !isEnabled }
-
-    private var stateColor: Color {
-        needsRecovery || applicationState == .recoveryRequired ? AppTheme.statusWarning : (isEnabled ? AppTheme.statusSuccess : AppTheme.gamingTextSecondary)
-    }
-    private var stateCode: String {
-        isEnabled ? "ON" : "OFF"
-    }
+    private var isWorking: Bool { isSubmitting || operationProgress != nil }
+    @Binding var activeToast: ToastInfo?
+    @State private var showRestoreConfirmation = false
 
     var body: some View {
-        HStack(spacing: 12) {
+        HStack(spacing: 14) {
             patchImage
-            VStack(alignment: .leading, spacing: 7) {
+
+            VStack(alignment: .leading, spacing: 4) {
                 Text(userFacingFeatureText(patch.name, fallback: "Chức năng"))
-                    .font(.system(size: 15, weight: .semibold))
-                    .foregroundStyle(AppTheme.gamingText)
-                    .lineLimit(2)
-                    .fixedSize(horizontal: false, vertical: true)
-                HStack(spacing: 6) {
-                    Text(stateCode)
-                        .font(.system(size: 9, weight: .bold, design: .monospaced))
-                        .padding(.horizontal, 5)
-                        .padding(.vertical, 3)
-                        .background(stateColor.opacity(0.10), in: RoundedRectangle(cornerRadius: 3, style: .continuous))
-                    Text(needsRecovery ? "Chưa khôi phục" : (applicationState == .recoveryRequired ? "Cần khôi phục" : (isEnabled ? "Chức năng đang bật" : "Sẵn sàng")))
-                        .font(.system(size: 10, weight: .medium))
-                        .lineLimit(1)
+                    .font(.system(size: 15, weight: .bold, design: .rounded))
+                    .foregroundColor(AppTheme.gamingText)
+                    .lineLimit(1)
+
+                HStack(spacing: 5) {
+                    Circle()
+                        .fill(isApplied ? AppTheme.statusSuccess : AppTheme.gamingTextSecondary)
+                        .frame(width: 6, height: 6)
+                    Text(!isStateReady ? "Đang kiểm tra..." : (isRecoveryPending ? "Đã tắt · Cần kiểm tra" : (applicationState == .recoveryRequired ? "Cần kiểm tra" : (isApplied ? "Chức năng đang bật" : "Sẵn sàng"))))
+                        .font(.system(size: 10, weight: .semibold, design: .rounded))
                 }
-                .foregroundStyle(stateColor)
-                if let progress = operationProgress {
-                    Text(progress.message)
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(AppTheme.gamingTextSecondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .accessibilityIdentifier("patch-progress-\(patch.downloadIdentity)")
-                    if progress.canCancel {
-                        Button("Hủy chuẩn bị") {
-                            service.cancelPatchOperation(identity: progress.identity, operationID: progress.id)
-                        }
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(AppTheme.gamingText)
-                        .frame(minHeight: 32)
-                        .buttonStyle(GamingPressButtonStyle())
-                        .accessibilityIdentifier("patch-cancel-\(patch.downloadIdentity)")
-                    }
+                .foregroundColor(isApplied ? AppTheme.statusSuccess : AppTheme.gamingTextSecondary)
+                if isRecoveryPending {
+                    Button("Thử hoàn tất") { togglePatch(restoreOnly: true) }
+                        .font(.system(size: 10, weight: .semibold, design: .rounded))
+                        .foregroundColor(AppTheme.gamingBlueBright)
+                        .disabled(isWorking || service.patchOperation != nil)
                 }
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
+
+            Spacer()
+
             toggleButton
         }
-        .padding(14)
-        .background(AppTheme.gamingSurface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous)
-            .stroke(applicationState.requiresRestore || isEnabled ? stateColor.opacity(0.45) : AppTheme.gamingBorder, lineWidth: 1))
-        .overlay(alignment: .leading) {
-            if applicationState.requiresRestore || isEnabled {
-                RoundedRectangle(cornerRadius: 1)
-                    .fill(stateColor)
-                    .frame(width: 2)
-                    .padding(.vertical, 17)
+        .padding(.horizontal, 14)
+        .padding(.vertical, 14)
+        .background(
+            ZStack {
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .fill(isApplied ? AppTheme.gamingSurface.opacity(0.7) : AppTheme.gamingBackgroundRaised.opacity(0.4))
+
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .stroke(
+                        isApplied
+                            ? AppTheme.gamingBorderGradient
+                            : LinearGradient(
+                                colors: [Color.white.opacity(0.08), Color.white.opacity(0.02)],
+                                startPoint: .topLeading,
+                                endPoint: .bottomTrailing
+                              ),
+                        lineWidth: isApplied ? 1.5 : 0.5
+                    )
+
+                if isApplied {
+                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        .fill(
+                            LinearGradient(
+                                colors: [AppTheme.gamingBlueBright.opacity(0.05), AppTheme.gamingViolet.opacity(0.03)],
+                                startPoint: .topLeading,
+                                endPoint: .bottomTrailing
+                            )
+                        )
+                }
             }
+            .shadow(color: isApplied ? AppTheme.gamingBlueBright.opacity(0.25) : .clear, radius: 16, y: 4)
+        )
+        .onChange(of: operationProgress?.message) { message in
+            guard let message, isWorking else { return }
+            activeToast = ToastInfo(title: "Đang xử lý chức năng", message: message, isSuccess: true)
+        }
+        .confirmationDialog("Hoàn tất tắt chức năng?", isPresented: $showRestoreConfirmation) {
+            Button("Tiếp tục tắt", role: .destructive) {
+                togglePatch(restoreOnly: true, allowChangedTargets: true)
+            }
+            Button("Hủy", role: .cancel) {}
+        } message: {
+            Text("Ứng dụng đích có thể đã cập nhật. Tiếp tục có thể khiến ứng dụng đó cần kiểm tra lại trước khi sử dụng.")
         }
     }
+
+    // MARK: - Patch Image
 
     @ViewBuilder
     private var patchImage: some View {
-        ZStack(alignment: .bottomTrailing) {
-            Group {
-                if let uiImage = service.displayPatchImage(for: patch) {
-                    Image(uiImage: uiImage).resizable().scaledToFill()
-                } else {
-                    ZStack {
-                        AppTheme.gamingBackgroundRaised
-                        Image(systemName: "photo")
-                            .font(.system(size: 22))
-                            .foregroundStyle(AppTheme.gamingTextSecondary)
-                    }
-                }
+        if let uiImage = service.cachedImage(for: patch) ?? service.categoryImage(for: patch.categoryId) {
+            Image(uiImage: uiImage)
+                .resizable()
+                .scaledToFill()
+                .frame(width: 52, height: 52)
+                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .stroke(isApplied ? AppTheme.gamingBorderGradient : LinearGradient(colors: [Color.white.opacity(0.1), Color.clear], startPoint: .topLeading, endPoint: .bottomTrailing), lineWidth: 1)
+                )
+                .shadow(color: isApplied ? AppTheme.gamingBlueBright.opacity(0.35) : .clear, radius: 8)
+        } else {
+            ZStack {
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .fill(
+                        LinearGradient(
+                            colors: [AppTheme.gamingBlueBright.opacity(0.15), AppTheme.gamingViolet.opacity(0.1)],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        )
+                    )
+                Image(systemName: "puzzlepiece.fill")
+                    .font(.system(size: 20, weight: .medium))
+                    .foregroundColor(AppTheme.gamingBlueBright.opacity(0.7))
             }
-            .frame(width: 44, height: 44)
-            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).stroke(AppTheme.gamingBorder, lineWidth: 1))
-
+            .frame(width: 52, height: 52)
+            .overlay(
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .stroke(AppTheme.gamingBlueBright.opacity(0.25), lineWidth: 0.5)
+            )
         }
-        .frame(width: 48, height: 48, alignment: .topLeading)
-        .accessibilityHidden(true)
     }
+
+    // MARK: - Toggle
 
     @ViewBuilder
     private var toggleButton: some View {
-        if isWorking || operationProgress != nil {
+        if isWorking {
             ZStack {
-                Capsule().fill(AppTheme.gamingSurfaceRaised)
-                    .frame(width: 52, height: 28)
-                    .overlay(Capsule().stroke(AppTheme.gamingBorder, lineWidth: 1))
-                ProgressView().tint(AppTheme.gamingText).scaleEffect(0.8)
+                Capsule()
+                    .fill(AppTheme.gamingBlueBright.opacity(0.15))
+                    .frame(width: 56, height: 30)
+                    .overlay(
+                        Capsule()
+                            .stroke(AppTheme.gamingBlueBright.opacity(0.4), lineWidth: 1)
+                    )
+                ProgressView()
+                    .tint(AppTheme.gamingBlueBright)
+                    .scaleEffect(0.8)
             }
-            .frame(width: 56, height: 44)
-            .accessibilityLabel("Đang xử lý")
         } else {
-            Button(action: onToggle) {
+            Button(action: { togglePatch() }) {
                 ZStack {
                     Capsule()
-                        .fill(isEnabled ? AppTheme.gamingText : AppTheme.gamingSurfaceRaised)
-                        .frame(width: 52, height: 28)
-                        .overlay(Capsule().stroke(isEnabled ? AppTheme.gamingText : AppTheme.grey400.opacity(0.45), lineWidth: 1))
+                        .fill(
+                            isApplied
+                                ? LinearGradient(colors: [AppTheme.gamingBlueBright.opacity(0.25), AppTheme.gamingViolet.opacity(0.25)], startPoint: .leading, endPoint: .trailing)
+                                : LinearGradient(colors: [Color.white.opacity(0.06), Color.white.opacity(0.04)], startPoint: .leading, endPoint: .trailing)
+                        )
+                        .frame(width: 56, height: 30)
+                        .overlay(
+                            Capsule()
+                                .stroke(
+                                    isApplied ? AppTheme.gamingBorderGradient : LinearGradient(colors: [Color.white.opacity(0.1), Color.white.opacity(0.04)], startPoint: .topLeading, endPoint: .bottomTrailing),
+                                    lineWidth: 1
+                                )
+                        )
+
                     Circle()
-                        .fill(isEnabled ? AppTheme.gamingBackground : AppTheme.gamingText)
-                        .frame(width: 22, height: 22)
-                        .offset(x: isEnabled ? 11 : -11)
-                    if isEnabled {
+                        .fill(isApplied ? AppTheme.gamingAccentGradient : LinearGradient(colors: [Color.white, Color(white: 0.9)], startPoint: .topLeading, endPoint: .bottomTrailing))
+                        .frame(width: 24, height: 24)
+                        .offset(x: isApplied ? 13 : -13)
+                        .shadow(color: isApplied ? AppTheme.gamingBlueBright.opacity(0.6) : .clear, radius: 6)
+
+                    if isApplied {
                         Image(systemName: "checkmark")
-                            .font(.system(size: 9, weight: .black))
-                            .foregroundStyle(AppTheme.gamingText)
-                            .offset(x: 11)
+                            .font(.system(size: 10, weight: .black))
+                            .foregroundColor(.white)
+                            .offset(x: 13)
                     }
                 }
-                .frame(width: 56, height: 44)
-                .contentShape(Rectangle())
-                .animation(AppTheme.gamingTabSpring, value: isEnabled)
+                .animation(.spring(response: 0.35, dampingFraction: 0.65), value: isApplied)
             }
-            .buttonStyle(GamingPressButtonStyle(scale: 0.97))
-            .disabled(actionsBlocked)
-            .opacity(actionsBlocked ? 0.5 : 1)
-            .accessibilityLabel(userFacingFeatureText(patch.name, fallback: "Chức năng"))
-            .accessibilityValue(needsRecovery ? "Đang tắt, chưa khôi phục dữ liệu" : (isEnabled ? "Đang bật" : "Đang tắt"))
-            .accessibilityHint(isEnabled ? "Chạm để tắt và khôi phục" : "Chạm để bật")
-            .accessibilityIdentifier("patch-toggle-\(patch.downloadIdentity)")
+            .buttonStyle(GamingPressButtonStyle(scale: 0.95))
+            .disabled(service.patchOperation != nil || !isStateReady)
+        }
+    }
+
+    // MARK: - Actions
+
+    private func togglePatch(restoreOnly: Bool = false, allowChangedTargets: Bool = false) {
+        guard !isWorking, isStateReady, service.patchOperation == nil else { return }
+        if restoreOnly && !allowChangedTargets { showRestoreConfirmation = true; return }
+        Haptics.medium()
+        isSubmitting = true
+        let targetIsApplied = isApplied || restoreOnly
+        activeToast = ToastInfo(
+            title: targetIsApplied ? "Chức năng đang tắt" : "Chức năng đang bật",
+            message: "Đang chuẩn bị thao tác…", isSuccess: true)
+
+        // The service dispatches native and filesystem work to its existing
+        // workers. Keep this UI task observable and await actual completion.
+        operationTask = Task { @MainActor in
+            defer { isSubmitting = false; operationTask = nil }
+            do {
+                if targetIsApplied {
+                    let outcome = try await service.disablePatch(patch, auth: auth,
+                        allowChangedTargets: allowChangedTargets)
+                    if outcome == .restored { Haptics.success() } else { Haptics.medium() }
+                    activeToast = ToastInfo(
+                        title: outcome == .restored ? "Tắt chức năng thành công" : "Đã tắt · Cần kiểm tra",
+                        message: outcome == .restored
+                            ? "Chức năng đã tắt."
+                            : "Công tắc đã tắt nhưng thao tác chưa hoàn tất nên chức năng có thể vẫn còn tác dụng. Chọn Thử hoàn tất để thử lại.",
+                        isSuccess: outcome == .restored)
+                } else {
+                    try await service.applyPatch(patch, auth: auth)
+                    Haptics.success()
+                    activeToast = ToastInfo(title: "Bật chức năng thành công", message: "Chức năng đang bật.", isSuccess: true)
+                }
+            } catch {
+                let underlying = (error as? PatchOperationError)?.underlying ?? error
+                let wasCancelled = underlying is CancellationError || (underlying as? URLError)?.code == .cancelled
+                if wasCancelled { Haptics.soft() } else { Haptics.error() }
+                let errorTitle = wasCancelled ? "Đã dừng thao tác" : (targetIsApplied ? "Không thể tắt chức năng" : "Không thể bật chức năng")
+                let diagnosticMessage = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+                let supportCode = (error as? PatchOperationError)?.stage.rawValue
+                let shortMsg = wasCancelled ? "Thao tác đã dừng."
+                    : "Chưa thể hoàn tất thao tác. Hãy giữ Aimlock Hzz hoạt động rồi thử lại."
+                        + (supportCode.map { " Mã hỗ trợ: \($0)." } ?? "")
+
+                var fullLog = """
+                Aimlock Hzz Error · \(targetIsApplied ? "Tắt chức năng thất bại" : "Bật chức năng thất bại")
+                Chức năng: \(patch.name)
+                Target: \(patch.artifactVariant ?? "default")
+                ID: \(patch.id)
+                Lỗi: \((error as NSError).domain) (\((error as NSError).code))
+                Mô tả: \(diagnosticMessage)
+                Chi tiết: \(error.localizedDescription)
+                Underlying: \(underlying)
+                iOS: \(AppInfo.osVersion) (\(AppInfo.osBuild))
+                Thời gian: \(ISO8601DateFormatter().string(from: Date()))
+                """
+                if !ContainerScanProgress.shared.snapshot.logs.isEmpty {
+                    fullLog += "\n\n--- Container Diagnostics ---\n" + ContainerScanProgress.shared.shareText
+                }
+
+                activeToast = ToastInfo(
+                    title: errorTitle,
+                    message: shortMsg,
+                    isSuccess: false)
+
+                if !wasCancelled {
+                    ClientErrorReporter.shared.report(
+                        key: auth.licenseKey,
+                        action: targetIsApplied ? "Tắt chức năng" : "Bật chức năng",
+                        message: "\(patch.name): \(shortMsg)",
+                        fullLog: fullLog
+                    )
+                }
+            }
         }
     }
 
 }
+

@@ -177,7 +177,7 @@ struct OnboardingView: View {
         VStack(spacing: 16) {
             Spacer(minLength: 8)
              ZStack {
-                 RoundedRectangle(cornerRadius: 12, style: .continuous)
+                 RoundedRectangle(cornerRadius: 18, style: .continuous)
                      .fill(Color(uiColor: .secondarySystemBackground))
                      .overlay(
                          RoundedRectangle(cornerRadius: 10, style: .continuous)
@@ -208,7 +208,7 @@ struct OnboardingView: View {
                         Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
                         Text("iOS 27").font(.subheadline.weight(.semibold))
                         Spacer()
-                        Text("worse_query / AirLift").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                        Text("worse_query · hotd0g fallback").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
                     }
                     ForEach(ExploitSupportPolicy.verifiedIOS27Builds, id: \.build) { v in
                         HStack {

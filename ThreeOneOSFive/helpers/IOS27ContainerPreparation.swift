@@ -29,27 +29,30 @@ final class IOS27ContainerPreparation: ObservableObject {
     private var generation: UInt64 = 0
     private let progress: ContainerScanProgress
     private let operation: @Sendable ([String], Bool) throws -> [String: String]
-    private let generalOperation: @Sendable (Bool) throws -> Void
     private var targetBundleIDs: [String] = []
+    private var targetLoader: (@MainActor () async throws -> [String])?
+    private var cancellationRequested = false
     private var forceNextScan = false
 
     init(progress: ContainerScanProgress = .shared,
          operation: @escaping @Sendable ([String], Bool) throws -> [String: String] = {
              try ContainerStore.prepareIOS27Access(bundleIDs: $0, forceScan: $1)
-         },
-         generalOperation: @escaping @Sendable (Bool) throws -> Void = {
-             try ContainerStore.prepareWorseQueryFilesystemAccess(forceScan: $0)
          }) {
         self.progress = progress
         self.operation = operation
-        self.generalOperation = generalOperation
     }
 
-    /// Keep known patch capabilities for lazy target discovery. They do not
-    /// determine whether general filesystem preparation can enter the app.
+    /// Runtime targets come from the current authenticated catalog. Installing
+    /// the provider again does not discard roots already verified in this session.
+    func configureTargetLoader(_ loader: @escaping @MainActor () async throws -> [String]) {
+        targetLoader = loader
+    }
+
+    /// Explicit targets remain available for callers and offline native checks.
+    /// The discovery engine itself contains no application allowlist.
     func configureTargets(bundleIDs: [String]) {
         do {
-            let requested = Array(Set(try bundleIDs.map { try PatchPathValidator.canonicalBundleIdentifier($0) })).sorted()
+            let requested = try validatedTargets(bundleIDs)
             guard requested != targetBundleIDs else { return }
             reset()
             targetBundleIDs = requested
@@ -68,6 +71,12 @@ final class IOS27ContainerPreparation: ObservableObject {
 
     func prepareIfNeeded(force: Bool = false) async {
         guard work == nil, state != .ready || force else { return }
+        guard !cancellationRequested || force else { return }
+        if force { cancellationRequested = false }
+        guard targetLoader != nil || !targetBundleIDs.isEmpty else {
+            state = .failed; failure = "Chưa có ứng dụng hợp lệ để chuẩn bị quyền truy cập."
+            return
+        }
         if !force && !forceNextScan && progress.snapshot.phase == .interrupted {
             state = .failed
             failure = "Phiên chuẩn bị trước bị gián đoạn. Xem dòng log cuối rồi chọn Thử lại để tiếp tục."
@@ -77,21 +86,37 @@ final class IOS27ContainerPreparation: ObservableObject {
         let revision = generation
         state = .preparing; failure = nil; didContinue = false
         IOS27ContainerSession.reset()
-        let generalOperation = self.generalOperation
+        let operation = self.operation
+        let loader = targetLoader
         let forceScan = force || forceNextScan
         forceNextScan = false
-        let task = Task.detached(priority: .userInitiated) { () throws -> [String: String] in
-            try generalOperation(forceScan)
-            return [:]
+        let task = Task { @MainActor in
+            let targets: [String]
+            if let loader {
+                // A failed request must fail the gate. Only a successfully
+                // authenticated, empty catalog can admit the app without grants.
+                targets = try self.validatedTargets(try await loader(), allowEmpty: true)
+            } else {
+                targets = try self.validatedTargets(self.targetBundleIDs)
+            }
+            try Task.checkCancellation()
+            guard revision == self.generation else { throw CancellationError() }
+            self.targetBundleIDs = targets
+            if targets.isEmpty { return [String: String]() }
+            let native = Task.detached(priority: .userInitiated) { try operation(targets, forceScan) }
+            return try await withTaskCancellationHandler(operation: { try await native.value },
+                                                        onCancel: { native.cancel() })
         }
         work = task
         do {
-            _ = try await withTaskCancellationHandler(operation: { try await task.value }, onCancel: { task.cancel() })
+            let roots = try await withTaskCancellationHandler(operation: { try await task.value }, onCancel: { task.cancel() })
             try Task.checkCancellation()
             guard revision == generation else { return }
-            // General access is not a verified bundle-ID mapping. Publish no
-            // target roots until an actual patch asks for and verifies them.
-            IOS27ContainerSession.reset()
+            let verified = try validatedRoots(roots, requested: targetBundleIDs)
+            guard targetBundleIDs.isEmpty || !verified.isEmpty else {
+                throw WorseQueryError.containerDiscoveryFailed(targetBundleIDs.joined(separator: ", "))
+            }
+            IOS27ContainerSession.install(verified)
             state = .ready
         } catch {
             guard revision == generation else { return }
@@ -118,8 +143,8 @@ final class IOS27ContainerPreparation: ObservableObject {
         let operation = self.operation
         let task = Task.detached(priority: .userInitiated) {
             var resolved: [String: String] = [:]
-            // General preparation does not look for a game. A patch requires
-            // EACH requested app, so a cache hit for A must not
+            // Initial preparation permits any installed optional target. A
+            // patch requires EACH requested app, so a cache hit for A must not
             // short-circuit discovery of B in the same patch.
             for target in requested {
                 try Task.checkCancellation()
@@ -153,9 +178,9 @@ final class IOS27ContainerPreparation: ObservableObject {
         }
     }
 
-    private func validatedTargets(_ bundleIDs: [String]) throws -> [String] {
+    private func validatedTargets(_ bundleIDs: [String], allowEmpty: Bool = false) throws -> [String] {
         let targets = Set(try bundleIDs.map { try PatchPathValidator.canonicalBundleIdentifier($0) })
-        guard !targets.isEmpty else { throw WorseQueryError.preparationRequired }
+        guard allowEmpty || !targets.isEmpty else { throw WorseQueryError.preparationRequired }
         return targets.sorted()
     }
 
@@ -173,11 +198,23 @@ final class IOS27ContainerPreparation: ObservableObject {
         didContinue = true
     }
 
+    func cancel() {
+        guard state == .idle || state == .preparing else { return }
+        if progress.snapshot.phase == .scanning { progress.requestCancellation() }
+        generation &+= 1
+        work?.cancel(); work = nil
+        IOS27ContainerSession.reset()
+        cancellationRequested = true
+        state = .failed; didContinue = false
+        failure = "Đã dừng chuẩn bị. Chọn Thử lại để tiếp tục hoặc sao chép thông tin lỗi để được hỗ trợ."
+    }
+
     func reset(forceScan: Bool = false) {
         generation &+= 1
         work?.cancel(); work = nil
         IOS27ContainerSession.reset()
         state = .idle; failure = nil; didContinue = false
+        cancellationRequested = false
         forceNextScan = forceScan
     }
 }

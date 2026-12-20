@@ -37,7 +37,7 @@ enum ProtectedDownloadError: LocalizedError {
             case "replay_detected":
                 return "Yêu cầu tải không còn hợp lệ. Hãy thử lại để tạo yêu cầu mới."
             case "device_recovery_required", "device_already_enrolled":
-                return "Bản cài đặt này cần được cấp lại quyền thiết bị. Hãy nhờ quản trị viên cấp lại quyền cho thiết bị này, sau đó thử tải lại danh sách chức năng. Mã hỗ trợ: \(code)."
+                return "Quyền thiết bị chưa đồng bộ. Hãy thử tải lại để Aimlock Hzz xác minh đúng key và HWID; nếu vẫn lỗi, gửi mã hỗ trợ: \(code)."
             case "device_key_invalid", "device_signature_invalid", "device_proof_missing", "hwid_mismatch":
                 return "Máy chủ chưa xác minh được định danh thiết bị. Hãy thử tải lại; nếu vẫn lỗi, gửi hỗ trợ mã: \(code)."
             case "recipient_upgrade_required", "recipient_enrollment_required", "device_environment_upgrade_required", "protocol_required":
@@ -164,9 +164,10 @@ struct ProtectedRecoveryChallenge {
     static func permitsAttempt(after error: Error) -> Bool {
         switch error {
         case ProtectedDownloadError.rejected(let code):
-            // Eligibility only: a fresh, scoped server ticket still decides
-            // whether a replacement identity may be prepared.
+            // Eligibility only: fresh server authorization for the bound
+            // license/HWID still decides whether a replacement may be prepared.
             return ["device_key_invalid", "device_recovery_required", "device_already_enrolled",
+                    "device_enrollment_conflict", "replay_detected",
                     "device_key_revoked", "device_revoked"].contains(code)
         case DeviceIdentityError.identityMissing, DeviceIdentityError.invalidIdentity:
             return true
@@ -254,9 +255,12 @@ final class ProtectedDownloadService: ObservableObject {
         if detachedSession == nil { try authContext?.validate() }
         var request = URLRequest(url: try endpoint(path))
         request.httpMethod = "POST"
-        request.timeoutInterval = path.hasSuffix("/content") ? 120 : 20
+        request.timeoutInterval = (path.hasSuffix("/content") || path == "/api/v2/forge/generate") ? 120 : 20
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.setValue("tls-pinned-v1", forHTTPHeaderField: "X-Astra-Response-Mode")
+        request.setValue("tls-pinned-v1", forHTTPHeaderField: "X-NovaX-Response-Mode")
+        // Compatibility hint for clear upgrade errors during signer rotation;
+        // it is not device attestation and never replaces request proof.
+        request.setValue(AppSecurityConfiguration.signingKeyId, forHTTPHeaderField: "X-NovaX-Client-Signing-Key")
         request.httpBody = try JSONSerialization.data(withJSONObject: body, options: [.sortedKeys, .withoutEscapingSlashes])
         let nonce: String
         if signed {
@@ -275,11 +279,11 @@ final class ProtectedDownloadService: ObservableObject {
                 identity: signingIdentity)
         } else {
             nonce = try RequestProofService.shared.generateNonce()
-            request.setValue(nonce, forHTTPHeaderField: "X-Astra-Nonce")
+            request.setValue(nonce, forHTTPHeaderField: "X-NovaX-Nonce")
         }
-        let requestStartedAt = ProcessInfo.processInfo.systemUptime
+        let requestStartedAt = ProtectedResponseTime.continuousTime
         let (data, response) = try await SecureAPIClient.shared.data(for: request)
-        let receivedAt = ProcessInfo.processInfo.systemUptime
+        let receivedAt = ProtectedResponseTime.continuousTime
         if detachedSession == nil {
             guard epoch == contextEpoch else { throw CancellationError() }
             try authContext?.validate()
@@ -303,6 +307,8 @@ final class ProtectedDownloadService: ObservableObject {
             }
             throw ProtectedDownloadError.rejected("HTTP_\(response.statusCode)")
         }
+        // HTTP Date belongs to the same pinned, non-redirected response as the
+        // payload. It is not taken from a user preference or unsigned grant field.
         lastResponseTime = ProtectedResponseTime.httpDate(response.value(forHTTPHeaderField: "Date"))
             .flatMap { ProtectedResponseTime(serverDate: $0,
                 requestStartedAt: requestStartedAt, receivedAt: receivedAt) }
@@ -437,7 +443,7 @@ final class ProtectedDownloadService: ObservableObject {
             guard ProtectedRecoveryChallenge.permitsAttempt(after: error) else { throw error }
             try requireRecoveryContext(context, epoch: epoch)
             clearSession()
-            // No recursive retry: only a fresh admin-authorized ticket can
+            // No recursive retry: only fresh server authorization can
             // create a candidate. Policy/network failures never authorize it.
             try await recoverInstallation(context: context, epoch: epoch)
             try await ensureCurrentSession(auth: auth)
@@ -483,7 +489,9 @@ final class ProtectedDownloadService: ObservableObject {
         try requireRecoveryContext(context, epoch: epoch)
         let enrolled = try dictionary(enrolledData)
         let fingerprint: (String) throws -> String = { value in
-            guard let bytes = Data(base64Encoded: value), bytes.count == 65 else { throw ProtectedDownloadError.invalidResponse(at: "DL06") }
+            guard let bytes = Data(base64Encoded: value), bytes.count == 65 else {
+                throw ProtectedDownloadError.invalidResponse(at: "DL06")
+            }
             return SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined()
         }
         guard enrolled["license_binding"] as? String == context.binding,
@@ -498,6 +506,7 @@ final class ProtectedDownloadService: ObservableObject {
         try selected.acceptCanonicalEnrollment(deviceKeyID: deviceID, installationID: canonicalInstallID,
             keyID: challenge.keyID, signingFingerprint: try fingerprint(material.signing),
             agreementFingerprint: try fingerprint(material.agreement))
+        try RequestProofService.shared.advanceCounter(fromServerValue: enrolled["last_counter"])
         identity = selected
         return selected
     }
@@ -510,7 +519,8 @@ final class ProtectedDownloadService: ObservableObject {
 
     private func recordLocalDownloadIdentityFailure(_ error: Error, context: ProtectedAuthContext) {
         switch error {
-        case DeviceIdentityError.identityMissing, DeviceIdentityError.invalidIdentity: break
+        case DeviceIdentityError.identityMissing, DeviceIdentityError.invalidIdentity,
+             ProtectedArtifactError.recipientKeyMismatch: break
         default: return
         }
         guard currentAuthContext === context, (try? context.validate()) != nil else { return }
@@ -598,6 +608,7 @@ final class ProtectedDownloadService: ObservableObject {
                 SHA256.hash(data: agreementBytes).map({ String(format: "%02x", $0) }).joined() else {
             throw ProtectedDownloadError.invalidResponse(at: "DL08")
         }
+        try RequestProofService.shared.advanceCounter(fromServerValue: enrolled["last_counter"])
         // Promotion is durable and keeps the old generation intact. No await
         // occurs between the final context check and publishing the new identity.
         try requireRecoveryContext(context, epoch: epoch)
@@ -617,6 +628,8 @@ final class ProtectedDownloadService: ObservableObject {
             return
         }
         clearSession()
+        // Conflicts are handled by ensureSession's bounded, server-authorized
+        // recovery path. Never erase the current generation to retry enrollment.
         let identity = try await bootstrapEnrollment(context, epoch: contextEpoch)
         self.identity = identity
         let (loginData, _) = try await post("/api/v2/novax/session/open", body: [
@@ -670,9 +683,8 @@ final class ProtectedDownloadService: ObservableObject {
     /// Catalog sync is read-only. A pinned-TLS expired-session rejection permits
     /// ONE fresh session/proof/nonce retry. One-use grants/content are never replayed.
     private func syncCatalogWithSessionRetry(auth: AuthManager) async throws -> Data {
-        let body: [String: Any] = ["package_targets": "bundle-identifiers-v1"]
         do {
-            return try await post("/api/v2/artifacts/sync", body: body, signed: true, purpose: "artifact-sync").0
+            return try await post("/api/v2/artifacts/sync", body: [:], signed: true, purpose: "artifact-sync").0
         } catch {
             let expiredSession: Bool
             if case ProtectedDownloadError.rejected(let code) = error {
@@ -684,13 +696,14 @@ final class ProtectedDownloadService: ObservableObject {
             clearSession()
             try await ensureSession(auth: auth)
             try await ensureReleaseLease()
-            return try await post("/api/v2/artifacts/sync", body: body, signed: true, purpose: "artifact-sync").0
+            return try await post("/api/v2/artifacts/sync", body: [:], signed: true, purpose: "artifact-sync").0
         }
     }
 
     /// Best-effort telemetry is a device-authenticated signal, never a license
     /// credential or a client-side decision to ban the user.
     func reportSecuritySignal(auth: AuthManager, signal: String) async {
+        guard !AppSecurityConfiguration.authAndDataProtectionOnly else { return }
         guard auth.authState == .verified,
               signal.range(of: #"^[a-z0-9_]{1,64}$"#, options: .regularExpression) != nil else { return }
         let requestedContext = ProtectedAuthContext(auth)
@@ -750,6 +763,93 @@ final class ProtectedDownloadService: ObservableObject {
             await gate.release()
             return true
         } catch { await gate.release(); throw error }
+    }
+
+    func fetchForgeCatalog(auth: AuthManager) async throws -> [String: Any] {
+        let requestedContext = ProtectedAuthContext(auth)
+        await gate.acquire()
+        do {
+            try Task.checkCancellation()
+            try beginOperation(requestedContext)
+            try await ensureSession(auth: auth)
+            try await ensureReleaseLease()
+            let (data, _) = try await post("/api/v2/forge/catalog", body: [:], signed: true, purpose: nil)
+            let response = try dictionary(data)
+            try requireCurrentLicense(auth)
+            guard let catalog = response["catalog"] as? [String: Any] else {
+                throw ProtectedDownloadError.invalidResponse(at: "DL11")
+            }
+            await gate.release()
+            return catalog
+        } catch {
+            recordLocalDownloadIdentityFailure(error, context: requestedContext)
+            await gate.release(); throw error
+        }
+    }
+
+    func generateForgePatch(module: String, options: [String: Any], auth: AuthManager) async throws -> ProtectedCodePatchDownload {
+        let requestedContext = ProtectedAuthContext(auth)
+        await gate.acquire()
+        do {
+            try Task.checkCancellation()
+            try beginOperation(requestedContext)
+            try await ensureSession(auth: auth)
+            try await ensureReleaseLease()
+            let initialLicenseDigest = licenseDigest
+            let (contentData, nonce): (Data, String)
+            do {
+                (contentData, nonce) = try await post("/api/v2/forge/generate",
+                    body: ["module": module, "options": options], signed: true, purpose: nil)
+            } catch {
+                let isTransientCancel = (error as? URLError)?.code == .cancelled
+                    || (error as NSError).domain == NSURLErrorDomain && (error as NSError).code == NSURLErrorCancelled
+                    || { if case NetworkAccessError.networkChanged = error { return true }; return false }()
+                let gateBlocked = await MainActor.run { NetworkAccessGate.shared.state == .blocked }
+                guard isTransientCancel, !gateBlocked, !Task.isCancelled else { throw error }
+                _ = try await NetworkAccessGate.shared.requireAllowed()
+                (contentData, nonce) = try await post("/api/v2/forge/generate",
+                    body: ["module": module, "options": options], signed: true, purpose: nil)
+            }
+            let contentTime = lastResponseTime
+            guard contentData.count <= 210 * 1024 * 1024 else { throw ProtectedDownloadError.invalidResponse(at: "DL17") }
+            try requireCurrentLicense(auth)
+            guard let identity, let deviceID = try identity.persistedEnrollmentID() else {
+                throw DeviceIdentityError.identityMissing
+            }
+            try await AppIntegrityRuntime.shared.requireAllowed(force: true)
+            guard let contentTime else { throw ProtectedArtifactError.trustedTimeUnavailable }
+            let envelope = try dictionary(contentData)
+            guard let artifactID = envelope["artifact_id"] as? String, UUID(uuidString: artifactID) != nil,
+                  let grantID = envelope["grant_id"] as? String, UUID(uuidString: grantID) != nil,
+                  let fileHash = envelope["file_hash"] as? String,
+                  let fileSize = envelope["file_size"] as? Int,
+                  let manifestDigest = envelope["manifest_digest"] as? String,
+                  let variant = envelope["variant"] as? String,
+                  let kind = envelope["kind"] as? String,
+                  let fileName = envelope["file_name"] as? String else {
+                throw ProtectedDownloadError.invalidResponse(at: "DL15")
+            }
+            let descriptor = ProtectedArtifactDescriptor(
+                artifactID: artifactID, fileHash: fileHash, fileSize: fileSize,
+                version: 1, manifestDigest: manifestDigest, variant: variant, kind: kind, fileName: fileName
+            )
+            let currentSessionID = sessionID
+            let worker = Task.detached(priority: .userInitiated) {
+                try self.decodeArtifactContent(contentData, descriptor: descriptor,
+                    identity: identity, deviceID: deviceID, sessionID: currentSessionID,
+                    nonce: nonce, grantID: grantID, contentTime: contentTime)
+            }
+            let downloaded = try await withTaskCancellationHandler(operation: { try await worker.value },
+                                                                   onCancel: { worker.cancel() })
+            try await AppIntegrityRuntime.shared.requireAllowed(force: true)
+            try requireCurrentLicense(auth)
+            guard licenseDigest == initialLicenseDigest else { throw FeaturePatchError.notAuthenticated }
+            await gate.release()
+            return downloaded
+        } catch {
+            recordLocalDownloadIdentityFailure(error, context: requestedContext)
+            await gate.release(); throw error
+        }
     }
 
     func downloadCodePatch(variant: GamePatchVariant, kind: FeaturePatchService.CodePatchKind,
@@ -836,7 +936,7 @@ final class ProtectedDownloadService: ObservableObject {
               artifact["artifact_variant"] as? String == variant.rawValue,
               artifact["kind"] as? String == kind.rawValue,
               let fileName = artifact["file_name"] as? String,
-              let manifest = artifact["signed_manifest"] as? [String: Any] else {
+              let manifest = artifact["signed_manifest"] else {
             throw ProtectedDownloadError.invalidResponse(at: "DL11")
         }
         let descriptor = ProtectedArtifactDescriptor(artifactID: artifactID, fileHash: hash,
@@ -854,7 +954,7 @@ final class ProtectedDownloadService: ObservableObject {
     private func downloadArtifact(_ descriptor: ProtectedArtifactDescriptor,
                                   auth: AuthManager) async throws -> ProtectedCodePatchDownload {
         guard UUID(uuidString: descriptor.artifactID) != nil,
-              AppSecurityConfiguration.supportsProtectedArtifact(variant: descriptor.variant, kind: descriptor.kind) else {
+              AppSecurityConfiguration.permitsProtectedArtifact(variant: descriptor.variant, kind: descriptor.kind) else {
             throw ProtectedDownloadError.invalidResponse(at: "DL14")
         }
         let initialLicenseDigest = licenseDigest
@@ -871,27 +971,51 @@ final class ProtectedDownloadService: ObservableObject {
             body: ["grant_id": grantID], signed: true, purpose: nil)
         let contentTime = lastResponseTime
         guard contentData.count <= 72 * 1024 * 1024 else { throw ProtectedDownloadError.invalidResponse(at: "DL17") }
-        let prepared = try await DirectPatchPreparation.run {
-            guard let content = try JSONSerialization.jsonObject(with: contentData) as? [String: Any] else {
-                throw ProtectedDownloadError.invalidResponse
-            }
-            guard let manifest = content["signed_manifest"] as? [String: Any],
-                  let grant = content["signed_grant"] as? [String: Any] else {
-                throw ProtectedDownloadError.invalidResponse(at: "DL18")
-            }
-            guard let encoded = content["ciphertext_b64"] as? String,
-                  let ciphertext = Data(base64Encoded: encoded) else {
-                throw ProtectedDownloadError.invalidResponse(at: "DL19")
-            }
-            return (try JSONSerialization.data(withJSONObject: manifest, options: [.sortedKeys, .withoutEscapingSlashes]),
-                    try JSONSerialization.data(withJSONObject: grant, options: [.sortedKeys, .withoutEscapingSlashes]), ciphertext)
-        }
-        let (manifestData, grantDataJSON, ciphertext) = prepared
-        let manifest = try JSONSerialization.jsonObject(with: manifestData)
         try requireCurrentLicense(auth)
         guard let identity, let deviceID = try identity.persistedEnrollmentID() else {
             throw DeviceIdentityError.identityMissing
         }
+        try await AppIntegrityRuntime.shared.requireAllowed(force:true)
+        guard let contentTime else { throw ProtectedArtifactError.trustedTimeUnavailable }
+        let currentSessionID = sessionID
+        // Large Base64/RSA/ECDH/AES/hash work belongs on a worker. Key operations
+        // use DeviceIdentityService's lock; auth stays on MainActor and is checked
+        // again after the worker returns, including logout/license changes.
+        let worker = Task.detached(priority: .userInitiated) {
+            try self.decodeArtifactContent(contentData, descriptor: descriptor,
+                identity: identity, deviceID: deviceID, sessionID: currentSessionID,
+                nonce: nonce, grantID: grantID, contentTime: contentTime)
+        }
+        let downloaded = try await withTaskCancellationHandler(operation: { try await worker.value },
+                                                               onCancel: { worker.cancel() })
+        try await AppIntegrityRuntime.shared.requireAllowed(force:true)
+        try requireCurrentLicense(auth)
+        guard licenseDigest == initialLicenseDigest else { throw FeaturePatchError.notAuthenticated }
+        return downloaded
+    }
+
+    private nonisolated func decodeArtifactContent(_ contentData: Data,
+        descriptor: ProtectedArtifactDescriptor, identity: DeviceIdentityService,
+        deviceID: String, sessionID: String, nonce: String, grantID: String,
+        contentTime: ProtectedResponseTime) throws -> ProtectedCodePatchDownload {
+        try Task.checkCancellation()
+        guard let content = try JSONSerialization.jsonObject(with: contentData) as? [String: Any] else {
+            throw ProtectedDownloadError.invalidResponse(at: "DL02")
+        }
+        guard content["success"] as? Bool == true else {
+            throw ProtectedDownloadError.invalidResponse(at: "DL03")
+        }
+        guard let manifest = content["signed_manifest"], let grant = content["signed_grant"] else {
+            throw ProtectedDownloadError.invalidResponse(at: "DL18")
+        }
+        guard let encoded = content["ciphertext_b64"] as? String,
+              let ciphertext = Data(base64Encoded: encoded) else {
+            throw ProtectedDownloadError.invalidResponse(at: "DL19")
+        }
+        let manifestData = try JSONSerialization.data(withJSONObject: manifest,
+            options: [.sortedKeys, .withoutEscapingSlashes])
+        let grantDataJSON = try JSONSerialization.data(withJSONObject: grant,
+            options: [.sortedKeys, .withoutEscapingSlashes])
         let manifestBody = try ProtectedArtifactDecoder.shared.verifyManifest(manifestData)
         try validateDescriptor(descriptor, manifest: manifestBody, signedDocument: manifest)
         let decoder = ProtectedArtifactDecoder(verifier: .shared, recipientIdentity: {
@@ -901,26 +1025,24 @@ final class ProtectedDownloadService: ObservableObject {
             }
             return (id, publicKey)
         }, sharedSecret: { try identity.agreementSharedSecret(peerPublicKeyX963: $0) })
-        try await AppIntegrityRuntime.shared.requireAllowed(force:true)
-        let boundSessionID = sessionID
-        let plaintext = try await DirectPatchPreparation.run {
-          let plaintext = try decoder.decrypt(signedManifest: manifestData,
-            signedGrant: grantDataJSON, ciphertext: ciphertext, recipientID: deviceID, sessionID: boundSessionID,
+        let plaintext = try decoder.decrypt(signedManifest: manifestData,
+            signedGrant: grantDataJSON, ciphertext: ciphertext, recipientID: deviceID, sessionID: sessionID,
             requestNonce: nonce, expectedArtifactID: descriptor.artifactID, expectedGrantID: grantID,
-            now: contentTime?.verificationDate(at: ProcessInfo.processInfo.systemUptime) ?? Date())
-          guard SHA256.hash(data: plaintext).map({ String(format: "%02x", $0) }).joined() == descriptor.fileHash else {
-              throw ProtectedDownloadError.invalidResponse(at: "DL20")
-          }
-          guard plaintext.count == descriptor.fileSize else { throw ProtectedDownloadError.invalidResponse(at: "DL21") }
-          return plaintext
+            verificationDate: {
+                guard let now = contentTime.verificationDate(at: ProtectedResponseTime.continuousTime) else {
+                    throw ProtectedArtifactError.trustedTimeUnavailable
+                }
+                return now
+            })
+        try Task.checkCancellation()
+        guard SHA256.hash(data: plaintext).map({ String(format: "%02x", $0) }).joined() == descriptor.fileHash else {
+            throw ProtectedDownloadError.invalidResponse(at: "DL20")
         }
-        try await AppIntegrityRuntime.shared.requireAllowed(force:true)
-        try requireCurrentLicense(auth)
-        guard licenseDigest == initialLicenseDigest else { throw FeaturePatchError.notAuthenticated }
+        guard plaintext.count == descriptor.fileSize else { throw ProtectedDownloadError.invalidResponse(at: "DL21") }
         return ProtectedCodePatchDownload(data: plaintext, fileName: manifestBody.fileName)
     }
 
-    private func validateDescriptor(_ descriptor: ProtectedArtifactDescriptor,
+    private nonisolated func validateDescriptor(_ descriptor: ProtectedArtifactDescriptor,
                                     manifest: ProtectedArtifactManifest, signedDocument: Any) throws {
         let digest = SHA256.hash(data: try ProtectedArtifactDecoder.canonicalData(signedDocument))
             .map { String(format: "%02x", $0) }.joined()
@@ -941,4 +1063,5 @@ final class ProtectedDownloadService: ObservableObject {
               context.binding == licenseDigest else { throw FeaturePatchError.notAuthenticated }
         try context.validate()
     }
+
 }

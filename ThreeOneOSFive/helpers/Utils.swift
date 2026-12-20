@@ -10,9 +10,7 @@ class AppLog: ObservableObject {
     @Published var entries: [String] = []
     func append(_ msg: String) {
         DispatchQueue.main.async {
-            // Diagnostics are public UI too. Never retain raw native output or
-            // paths captured from stdout/stderr in the user-visible log buffer.
-            self.entries.append("Thao tác hệ thống đã được ghi nhận.")
+            self.entries.append(String(msg.prefix(8_192)))
             if self.entries.count > 500 { self.entries.removeFirst(self.entries.count - 500) }
         }
     }
@@ -135,7 +133,7 @@ enum AppPaths {
 }
 
 enum AppUpdateChecker {
-    static let apiURL = URL(string: AppSecurityConfiguration.apiOrigin + "/api/client/config")!
+    static let apiURL = URL(string: "https://zynox.click/api/client/config")!
     
     struct Offer: Identifiable {
         let id = UUID()

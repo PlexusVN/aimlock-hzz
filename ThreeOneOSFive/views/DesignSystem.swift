@@ -13,11 +13,10 @@ extension Color {
     }
 }
 
-// MARK: - Aimlock Hzz · charcoal / silver
-// Shared presentation tokens; legacy names remain so feature behavior stays intact.
+// MARK: - 2026 Aimlock Hzz Charcoal Monochrome Theme
 
 enum AppTheme {
-    // MARK: Monochrome palette
+    // Charcoal matte palette matching Aimlock Hzz branding (#171819 - #F5F5F4)
     static let ink          = Color(hex: 0xF5F5F4)
     static let inkSecondary = Color(hex: 0x222426)
     static let paper        = Color(hex: 0x171819)
@@ -33,7 +32,7 @@ enum AppTheme {
     static let grey100      = Color(hex: 0x2C2F33)
     static let grey50       = Color(hex: 0x222426)
 
-    // Semantic status palette: chỉ dùng để truyền đạt trạng thái.
+    // Semantic status palette
     static let statusSuccess = Color(hex: 0xA7C7B1)
     static let statusInfo    = Color(hex: 0xD8D9DC)
     static let statusWarning = Color(hex: 0xD8BD86)
@@ -57,48 +56,44 @@ enum AppTheme {
     static let emptyIconSize: CGFloat = 30
     static let selectionIconSize: CGFloat = 18
 
-    // Background helpers
     static let pageBackground: Color = paper
     static let consoleBackground: Color = paperMuted
 
-    /// Legacy colors kept for backward compatibility with existing helpers
-    /// (AirLiftSettingsSection, PatchProjectEditorView, v.v.).
-    /// Sử dụng `.ink` thay vì các giá trị này cho code mới.
     static let accent = ink
     static let accentLight = ink
 
-    /// Aliases cho các tên cũ - trỏ về palette trắng-đen 2026
-    static let cyberCyan  = Color(hex: 0xF5F5F4)
-    static let cyberBlue  = Color(hex: 0xD8D9DC)
-    static let cyberPurple = Color(hex: 0xD8D9DC)
-    static let cyberViolet = Color(hex: 0xD8D9DC)
-    static let cyberPink   = Color(hex: 0xB6B8BC)
-    static let cyberGreen  = Color(hex: 0xA7C7B1)
-    static let cyberOLED   = paper
+    /// Silver monochrome aliases
+    static let cyberCyan    = Color(hex: 0xF5F5F4)
+    static let cyberBlue    = Color(hex: 0xC7C9CC)
+    static let cyberPurple  = Color(hex: 0xD8D9DC)
+    static let cyberViolet  = Color(hex: 0xD8D9DC)
+    static let cyberPink    = Color(hex: 0xB6B8BC)
+    static let cyberGreen   = statusSuccess
+    static let cyberOLED    = paper
     static let cyberSurface = paperMuted
 
     static let cyberGradient = LinearGradient(
-        colors: [cyberCyan, cyberViolet, cyberPink],
+        colors: [Color(hex: 0xF5F5F4), Color(hex: 0xD8D9DC), Color(hex: 0xB6B8BC)],
         startPoint: .topLeading,
         endPoint: .bottomTrailing
     )
     static let cyberBorderGradient = LinearGradient(
-        colors: [cyberCyan.opacity(0.70), cyberViolet.opacity(0.48), cyberPink.opacity(0.34)],
+        colors: [Color(hex: 0x8B8E93).opacity(0.65), Color(hex: 0x55585E).opacity(0.45), Color(hex: 0x3A3D41)],
         startPoint: .topLeading,
         endPoint: .bottomTrailing
     )
     static let cyberSubtleBorder = LinearGradient(
-        colors: [cyberCyan.opacity(0.28), cyberPink.opacity(0.12)],
+        colors: [Color.white.opacity(0.20), Color.white.opacity(0.06)],
         startPoint: .topLeading,
         endPoint: .bottomTrailing
     )
 
-    // MARK: Gaming palette (compatibility names for existing screens)
+    // MARK: Charcoal surface aliases
     static let gamingBackground = Color(hex: 0x171819)
     static let gamingBackgroundRaised = Color(hex: 0x1B1D1F)
     static let gamingSurface = Color(hex: 0x222426)
     static let gamingSurfaceRaised = Color(hex: 0x2C2F33)
-    static let gamingBlue = Color(hex: 0xF5F5F4)
+    static let gamingBlue = Color(hex: 0xC7C9CC)
     static let gamingBlueBright = Color(hex: 0xF5F5F4)
     static let gamingViolet = Color(hex: 0xD8D9DC)
     static let gamingPink = Color(hex: 0xB6B8BC)
@@ -107,21 +102,17 @@ enum AppTheme {
     static let gamingBorder = Color(hex: 0x3A3D41)
 
     static let gamingAccentGradient = LinearGradient(
-        colors: [gamingBlue, gamingBlueBright, gamingViolet, gamingPink],
+        colors: [Color(hex: 0xF5F5F4), Color(hex: 0xD8D9DC), Color(hex: 0xB6B8BC)],
         startPoint: .topLeading,
         endPoint: .bottomTrailing
     )
     static let gamingBorderGradient = LinearGradient(
-        colors: [gamingBlueBright.opacity(0.70), gamingViolet.opacity(0.48), gamingPink.opacity(0.30)],
+        colors: [Color(hex: 0x8B8E93).opacity(0.55), Color(hex: 0x3A3D41)],
         startPoint: .topLeading,
         endPoint: .bottomTrailing
     )
-    static var gamingTabSpring: Animation {
-        MotionPreference.isReduced ? .linear(duration: 0.01) : .spring(response: 0.30, dampingFraction: 0.90, blendDuration: 0.06)
-    }
-    static var gamingContentFade: Animation {
-        .easeOut(duration: MotionPreference.isReduced ? 0.08 : 0.16)
-    }
+    static let gamingTabSpring = Animation.spring(response: 0.30, dampingFraction: 0.88, blendDuration: 0.06)
+    static let gamingContentFade = Animation.easeOut(duration: 0.16)
 
     // MARK: Surfaces / Materials
     /// Floating capsule material for tabbar (iOS 16-25 fallback)
@@ -134,9 +125,9 @@ enum AppTheme {
             )
     }
 
-    /// Charcoal card with a neutral hairline border.
+    /// Card surface (white, border đen nhẹ, shadow mềm)
     @ViewBuilder
-    static func cardSurface(cornerRadius: CGFloat = 12) -> some View {
+    static func cardSurface(cornerRadius: CGFloat = 22) -> some View {
         RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
             .fill(paperRaised)
             .overlay(
@@ -159,116 +150,22 @@ enum AppTheme {
 // MARK: - Gaming surfaces
 
 struct GamingBackdrop: View {
-    @Environment(\.hasAppVideoBackground) private var hasAppVideoBackground
-
     var body: some View {
         ZStack {
-            if hasAppVideoBackground {
-                // A single player at the WindowGroup owns the moving image.
-                // Tabs keep their layout but add no duplicate decoder/layer.
-                Color.clear
-            } else {
-                AppTheme.gamingBackground
-                LinearGradient(
-                    colors: [Color(hex: 0x242628), AppTheme.gamingBackground, Color(hex: 0x111213)],
-                    startPoint: .topLeading,
-                    endPoint: .bottomTrailing
-                )
-                RadialGradient(
-                    colors: [Color.white.opacity(0.035), Color.clear],
-                    center: .init(x: 0.5, y: 0.32),
-                    startRadius: 0,
-                    endRadius: 380
-                )
-            }
+            AppTheme.gamingBackground
+            LinearGradient(
+                colors: [Color(hex: 0x242628), AppTheme.gamingBackground, Color(hex: 0x111213)],
+                startPoint: .topLeading,
+                endPoint: .bottomTrailing
+            )
+            RadialGradient(
+                colors: [Color.white.opacity(0.035), Color.clear],
+                center: .init(x: 0.5, y: 0.32),
+                startRadius: 0,
+                endRadius: 380
+            )
         }
         .ignoresSafeArea()
-        .accessibilityHidden(true)
-    }
-}
-
-// NavigationStack can retain an opaque UIKit hosting/transition surface even
-// when its SwiftUI page background is Color.clear. Clear only that page's
-// ancestor containers so the single app video stays visible behind the tabs.
-extension View {
-    func appVideoNavigationSurface() -> some View {
-        modifier(AppVideoNavigationSurfaceModifier())
-    }
-}
-
-private struct AppVideoNavigationSurfaceModifier: ViewModifier {
-    @Environment(\.hasAppVideoBackground) private var hasAppVideoBackground
-
-    func body(content: Content) -> some View {
-        content.background {
-            if hasAppVideoBackground {
-                AppVideoNavigationSurfaceClearer()
-                    .frame(width: 0, height: 0)
-                    .allowsHitTesting(false)
-                    .accessibilityHidden(true)
-            }
-        }
-    }
-}
-
-private struct AppVideoNavigationSurfaceClearer: UIViewControllerRepresentable {
-    func makeUIViewController(context: Context) -> SurfaceController {
-        SurfaceController()
-    }
-
-    func updateUIViewController(_ controller: SurfaceController, context: Context) {
-        controller.clearOwningNavigationSurface()
-    }
-
-    final class SurfaceController: UIViewController {
-        override func loadView() {
-            view = UIView()
-            view.backgroundColor = .clear
-            view.isUserInteractionEnabled = false
-        }
-
-        override func didMove(toParent parent: UIViewController?) {
-            super.didMove(toParent: parent)
-            clearOwningNavigationSurface()
-        }
-
-        override func viewWillAppear(_ animated: Bool) {
-            super.viewWillAppear(animated)
-            clearOwningNavigationSurface()
-        }
-
-        override func viewDidAppear(_ animated: Bool) {
-            super.viewDidAppear(animated)
-            clearOwningNavigationSurface()
-        }
-
-        override func viewDidLayoutSubviews() {
-            super.viewDidLayoutSubviews()
-            clearOwningNavigationSurface()
-        }
-
-        func clearOwningNavigationSurface() {
-            guard let navigation = navigationController,
-                  let navigationView = navigation.viewIfLoaded else { return }
-            let boundary = navigation.splitViewController?.viewIfLoaded ?? navigationView
-
-            // Validate the path before changing anything. Never walk beyond
-            // this NavigationStack/SplitView into the app/window, or visit sibling
-            // subviews such as cards, navigation bars and presented sheets.
-            var containers: [UIView] = []
-            var ancestor = viewIfLoaded?.superview
-            while let container = ancestor {
-                containers.append(container)
-                if container === boundary { break }
-                ancestor = container.superview
-            }
-            guard containers.contains(where: { $0 === navigationView }),
-                  containers.last === boundary else { return }
-            for container in containers {
-                if container.backgroundColor != .clear { container.backgroundColor = .clear }
-                if container.isOpaque { container.isOpaque = false }
-            }
-        }
     }
 }
 
@@ -277,60 +174,9 @@ struct GamingPressButtonStyle: ButtonStyle {
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .scaleEffect(configuration.isPressed && !MotionPreference.isReduced ? scale : 1)
+            .scaleEffect(configuration.isPressed ? scale : 1)
             .brightness(configuration.isPressed ? 0.06 : 0)
-            .animation(MotionPreference.pressAnimation, value: configuration.isPressed)
-    }
-}
-
-// MARK: - Gaming reticle
-
-/// Shared vector mark for feature navigation and the gaming controls.
-struct AimlockReticleShape: Shape {
-    func path(in rect: CGRect) -> Path {
-        let side = min(rect.width, rect.height)
-        let origin = CGPoint(x: rect.midX - side / 2, y: rect.midY - side / 2)
-        func point(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
-            CGPoint(x: origin.x + x * side / 24, y: origin.y + y * side / 24)
-        }
-        var path = Path()
-        let corners: [[(CGFloat, CGFloat)]] = [
-            [(3, 8), (3, 3), (8, 3)],
-            [(16, 3), (21, 3), (21, 8)],
-            [(21, 16), (21, 21), (16, 21)],
-            [(8, 21), (3, 21), (3, 16)]
-        ]
-        for corner in corners {
-            path.move(to: point(corner[0].0, corner[0].1))
-            for vertex in corner.dropFirst() {
-                path.addLine(to: point(vertex.0, vertex.1))
-            }
-        }
-        path.addEllipse(in: CGRect(x: point(6, 6).x, y: point(6, 6).y,
-                                   width: side / 2, height: side / 2))
-        let arms: [[(CGFloat, CGFloat)]] = [
-            [(12, 1), (12, 7)], [(12, 17), (12, 23)],
-            [(1, 12), (7, 12)], [(17, 12), (23, 12)]
-        ]
-        for arm in arms {
-            path.move(to: point(arm[0].0, arm[0].1))
-            path.addLine(to: point(arm[1].0, arm[1].1))
-        }
-        path.move(to: point(12, 10))
-        path.addLine(to: point(14, 12))
-        path.addLine(to: point(12, 14))
-        path.addLine(to: point(10, 12))
-        path.closeSubpath()
-        return path
-    }
-}
-
-struct AimlockReticleIcon: View {
-    var body: some View {
-        AimlockReticleShape()
-            .stroke(style: StrokeStyle(lineWidth: 1.5, lineCap: .square, lineJoin: .miter))
-            .aspectRatio(1, contentMode: .fit)
-            .accessibilityHidden(true)
+            .animation(.spring(response: 0.22, dampingFraction: 0.76), value: configuration.isPressed)
     }
 }
 
@@ -353,11 +199,11 @@ struct AppLogo: View {
                     .font(.title2.weight(.semibold))
                     .foregroundStyle(.white)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .background(AppTheme.gamingSurfaceRaised)
+                    .background(AppTheme.ink)
             }
         }
         .frame(width: size, height: size)
-        .clipShape(RoundedRectangle(cornerRadius: size * 0.14, style: .continuous))
+        .clipShape(RoundedRectangle(cornerRadius: size * 0.22, style: .continuous))
     }
 }
 
@@ -429,15 +275,15 @@ struct AppSearchField: View {
 struct PressableButtonStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .scaleEffect(configuration.isPressed && !MotionPreference.isReduced ? 0.975 : 1.0)
+            .scaleEffect(configuration.isPressed ? 0.96 : 1.0)
             .opacity(configuration.isPressed ? 0.9 : 1.0)
-            .animation(MotionPreference.pressAnimation, value: configuration.isPressed)
+            .animation(.spring(response: 0.3, dampingFraction: 0.7), value: configuration.isPressed)
     }
 }
 
-/// Secondary charcoal action.
+/// White card outline button (ghost)
 struct OutlineButtonStyle: ButtonStyle {
-    var cornerRadius: CGFloat = 8
+    var cornerRadius: CGFloat = 14
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .frame(maxWidth: .infinity, minHeight: 48)
@@ -448,35 +294,54 @@ struct OutlineButtonStyle: ButtonStyle {
                     .stroke(AppTheme.gamingBorderGradient, lineWidth: 1)
             )
             .foregroundStyle(AppTheme.gamingText)
-            .scaleEffect(configuration.isPressed && !MotionPreference.isReduced ? 0.985 : 1)
+            .scaleEffect(configuration.isPressed ? 0.985 : 1)
             .opacity(configuration.isPressed ? 0.9 : 1)
-            .animation(MotionPreference.pressAnimation, value: configuration.isPressed)
+            .animation(.spring(response: 0.3, dampingFraction: 0.7), value: configuration.isPressed)
     }
 }
 
-/// Silver primary action with a high-contrast charcoal label.
+/// Gaming primary button (đồng bộ 100% với "XÁC THỰC NGAY" trong preview styles.css)
 struct PrimaryButtonStyle: ButtonStyle {
-    var cornerRadius: CGFloat = 8
-
+    var cornerRadius: CGFloat = 15
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .frame(maxWidth: .infinity, minHeight: 52)
-            .background(AppTheme.gamingAccentGradient)
-            .foregroundStyle(AppTheme.gamingBackground)
+            .frame(maxWidth: .infinity, minHeight: 56)
+            .background(
+                LinearGradient(
+                    colors: [
+                        AppTheme.gamingBlue,
+                        AppTheme.gamingViolet,
+                        AppTheme.gamingViolet,
+                        AppTheme.gamingPink
+                    ],
+                    startPoint: .topLeading,
+                    endPoint: .bottomTrailing
+                )
+            )
             .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
             .overlay(
                 RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                    .stroke(Color.white.opacity(0.6), lineWidth: 1)
+                    .stroke(Color.white.opacity(0.20), lineWidth: 1)
             )
-            .shadow(color: Color.black.opacity(0.20), radius: 10, x: 0, y: 5)
-            .scaleEffect(configuration.isPressed && !MotionPreference.isReduced ? 0.985 : 1)
-            .opacity(configuration.isPressed ? 0.88 : 1)
-            .animation(MotionPreference.pressAnimation, value: configuration.isPressed)
+            .foregroundStyle(Color.white)
+            .shadow(
+                color: AppTheme.gamingBlue.opacity(configuration.isPressed ? 0.20 : 0.38),
+                radius: configuration.isPressed ? 6 : 12,
+                y: configuration.isPressed ? 2 : 6
+            )
+            .shadow(
+                color: AppTheme.gamingPink.opacity(configuration.isPressed ? 0.08 : 0.18),
+                radius: configuration.isPressed ? 5 : 10,
+                y: 0
+            )
+            .scaleEffect(configuration.isPressed ? 0.985 : 1)
+            .opacity(configuration.isPressed ? 0.92 : 1)
+            .animation(.spring(response: 0.3, dampingFraction: 0.7), value: configuration.isPressed)
     }
 }
 
 /// Legacy button styles preserved for backward compatibility
-/// (AirLiftSettingsSection, PatchProjectEditorView, FilesTabControls v.v.)
+/// (PatchProjectEditorView, FilesTabControls v.v.)
 /// Phiên bản đơn sắc trắng-đen theo design 2026.
 struct PremiumButtonStyle: ButtonStyle {
     var color: Color = AppTheme.ink
@@ -486,7 +351,7 @@ struct PremiumButtonStyle: ButtonStyle {
         configuration.label
             .background(
                 LinearGradient(
-                    colors: [AppTheme.gamingSurfaceRaised, AppTheme.gamingSurface],
+                    colors: [color.opacity(0.95), color.opacity(0.7)],
                     startPoint: .topLeading,
                     endPoint: .bottomTrailing
                 )
@@ -505,9 +370,9 @@ struct PremiumButtonStyle: ButtonStyle {
             )
             .shadow(color: Color.black.opacity(configuration.isPressed ? 0.08 : 0.16),
                     radius: configuration.isPressed ? 3 : 8, y: configuration.isPressed ? 1 : 4)
-            .scaleEffect(configuration.isPressed && !MotionPreference.isReduced ? 0.975 : 1.0)
+            .scaleEffect(configuration.isPressed ? 0.96 : 1.0)
             .opacity(configuration.isPressed ? 0.9 : 1.0)
-            .animation(MotionPreference.pressAnimation, value: configuration.isPressed)
+            .animation(.spring(response: 0.3, dampingFraction: 0.7), value: configuration.isPressed)
     }
 }
 
@@ -517,7 +382,7 @@ struct CyberGlowButtonStyle: ButtonStyle {
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .background(AppTheme.gamingSurfaceRaised)
+            .background(AppTheme.ink)
             .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
             .overlay(
                 RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
@@ -535,15 +400,15 @@ struct CyberGlowButtonStyle: ButtonStyle {
                 radius: configuration.isPressed ? 3 : 10,
                 y: configuration.isPressed ? 1 : 5
             )
-            .scaleEffect(configuration.isPressed && !MotionPreference.isReduced ? 0.975 : 1.0)
+            .scaleEffect(configuration.isPressed ? 0.96 : 1.0)
             .opacity(isEnabled ? (configuration.isPressed ? 0.9 : 1.0) : 0.4)
-            .animation(MotionPreference.pressAnimation, value: configuration.isPressed)
+            .animation(.spring(response: 0.3, dampingFraction: 0.7), value: configuration.isPressed)
     }
 }
 
 /// Disabled state (placeholder, vẫn giữ kích thước)
 struct PrimaryButtonStyleDisabled: ButtonStyle {
-    var cornerRadius: CGFloat = 8
+    var cornerRadius: CGFloat = 15
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .frame(maxWidth: .infinity, minHeight: 56)
@@ -560,11 +425,13 @@ struct ToastInfo: Equatable, Identifiable {
     var title: String
     var message: String
     var isSuccess: Bool
+    var copyText: String? = nil
 }
 
 struct GlassToastModifier: ViewModifier {
     @Binding var toast: ToastInfo?
     @State private var dragOffset: CGFloat = 0
+    @State private var hasCopied = false
 
     func body(content: Content) -> some View {
         content.overlay(
@@ -582,26 +449,47 @@ struct GlassToastModifier: ViewModifier {
 
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(t.title)
-                                    .font(.system(size: 14, weight: .bold, design: .default))
+                                    .font(.system(size: 14, weight: .bold, design: .rounded))
                                     .foregroundColor(AppTheme.gamingText)
                                 Text(t.message)
                                     .font(.system(size: 12))
                                     .foregroundColor(AppTheme.gamingTextSecondary)
+                                    .lineLimit(3)
                             }
                             Spacer()
+
+                            if let copyText = t.copyText, !copyText.isEmpty {
+                                Button(action: {
+                                    UIPasteboard.general.string = copyText
+                                    Haptics.success()
+                                    hasCopied = true
+                                }) {
+                                    HStack(spacing: 4) {
+                                        Image(systemName: hasCopied ? "checkmark" : "doc.on.doc")
+                                        Text(hasCopied ? "Đã chép" : "Sao chép lỗi")
+                                    }
+                                    .font(.system(size: 11, weight: .semibold, design: .rounded))
+                                    .foregroundColor(hasCopied ? AppTheme.statusSuccess : AppTheme.gamingBlueBright)
+                                    .padding(.horizontal, 9)
+                                    .padding(.vertical, 6)
+                                    .background(Color.white.opacity(0.10))
+                                    .clipShape(Capsule())
+                                }
+                                .buttonStyle(.plain)
+                            }
                         }
                         .padding(16)
                         .background(
                             ZStack {
-                                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                RoundedRectangle(cornerRadius: 16, style: .continuous)
                                     .fill(.ultraThinMaterial)
-                                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                RoundedRectangle(cornerRadius: 16, style: .continuous)
                                     .fill(AppTheme.gamingSurface.opacity(0.93))
                             }
                         )
-                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
                         .overlay(
-                            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            RoundedRectangle(cornerRadius: 16, style: .continuous)
                                 .stroke(
                                     t.isSuccess
                                         ? AppTheme.gamingBorderGradient
@@ -614,8 +502,8 @@ struct GlassToastModifier: ViewModifier {
                                 )
                         )
                         .shadow(
-                            color: Color.black.opacity(0.25),
-                            radius: 16,
+                            color: (t.isSuccess ? AppTheme.gamingBlue : AppTheme.statusError).opacity(0.22),
+                            radius: 22,
                             y: 10
                         )
                         .padding(.horizontal, 24)
@@ -644,7 +532,8 @@ struct GlassToastModifier: ViewModifier {
 
                         Spacer()
                         .onAppear {
-                            DispatchQueue.main.asyncAfter(deadline: .now() + 2.6) {
+                            let duration = (t.copyText != nil) ? 7.0 : 2.6
+                            DispatchQueue.main.asyncAfter(deadline: .now() + duration) {
                                 withAnimation(.spring(response: 0.4, dampingFraction: 0.7)) {
                                     if self.toast?.id == t.id {
                                         self.toast = nil
@@ -686,17 +575,67 @@ enum Haptics {
     static func error()  { UINotificationFeedbackGenerator().notificationOccurred(.error) }
 }
 
-// MARK: - Shared static backdrops
+// MARK: - Mesh backdrop (trắng, tĩnh)
 
 struct MeshBackground: View {
-    var body: some View { GamingBackdrop() }
+    var body: some View {
+        ZStack {
+            AppTheme.gamingBackground.ignoresSafeArea()
+            // Soft radial glow nhẹ để có "tầng" rất nhẹ
+            RadialGradient(
+                colors: [AppTheme.gamingBlue.opacity(0.18), AppTheme.gamingViolet.opacity(0.10), Color.clear],
+                center: .init(x: 0.5, y: 0.15),
+                startRadius: 0,
+                endRadius: 600
+            )
+            .ignoresSafeArea()
+        }
+    }
 }
 
+// MARK: - Backgrounds
+
+/// SplashScreen specific: trắng, có sheen nhẹ dọc giữa (subtle)
 struct SplashBackdrop: View {
-    var body: some View { GamingBackdrop() }
+    var body: some View {
+        ZStack {
+            GamingBackdrop()
+            RadialGradient(
+                colors: [AppTheme.gamingViolet.opacity(0.20), AppTheme.gamingPink.opacity(0.08), Color.clear],
+                center: .init(x: 0.5, y: 0.4),
+                startRadius: 0,
+                endRadius: 500
+            )
+            .ignoresSafeArea()
+            Rectangle()
+                .fill(
+                    LinearGradient(colors: [Color.clear, AppTheme.gamingBlueBright.opacity(0.22), Color.clear],
+                                   startPoint: .top, endPoint: .bottom)
+                )
+                .frame(width: 1)
+                .frame(maxHeight: .infinity)
+        }
+        .accessibilityHidden(true)
+    }
 }
 
-enum CommunityLinks {
+struct NovaXDeveloperContact: Identifiable {
+    let id: String
+    let name: String
+    let initials: String
+    let telegram: String
+}
+
+enum NovaXDeveloperDirectory {
+    static let contacts: [NovaXDeveloperContact] = [
+        NovaXDeveloperContact(
+            id: "minh-khai",
+            name: "Minh Khải",
+            initials: "MK",
+            telegram: "@trnmnhkh"
+        )
+    ]
+
     static func openTelegram(_ username: String) {
         let normalizedUsername = username.trimmingCharacters(in: CharacterSet(charactersIn: "@"))
         guard let appURL = URL(string: "tg://resolve?domain=\(normalizedUsername)"),
@@ -712,6 +651,69 @@ enum CommunityLinks {
 
 }
 
+struct DeveloperContactsList: View {
+    var body: some View {
+        VStack(spacing: 15) {
+            ForEach(Array(NovaXDeveloperDirectory.contacts.enumerated()), id: \.element.id) { index, developer in
+                VStack(spacing: 12) {
+                    HStack(spacing: 12) {
+                        ZStack {
+                            Circle()
+                                .fill(
+                                    LinearGradient(
+                                        colors: [Color(hex: 0x3A3D41), Color(hex: 0x222426)],
+                                        startPoint: .topLeading,
+                                        endPoint: .bottomTrailing
+                                    )
+                                )
+                                .frame(width: 44, height: 44)
+                                .shadow(color: AppTheme.gamingBlue.opacity(0.35), radius: 6, x: 0, y: 0)
+
+                            Text(developer.initials)
+                                .font(.system(size: 14, weight: .heavy, design: .monospaced))
+                                .foregroundStyle(Color.white)
+                        }
+
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(developer.name)
+                                .font(.system(size: 15, weight: .semibold))
+                                .foregroundStyle(AppTheme.gamingBlueBright)
+                            Text("Telegram: \(developer.telegram)")
+                                .font(.system(size: 11, design: .monospaced))
+                                .foregroundStyle(AppTheme.grey500)
+                        }
+                        Spacer()
+                    }
+
+                    Button {
+                        Haptics.light()
+                        NovaXDeveloperDirectory.openTelegram(developer.telegram)
+                    } label: {
+                        Label("Mở Telegram", systemImage: "paperplane.fill")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(Color(hex: 0x171819))
+                            .frame(maxWidth: .infinity, minHeight: 42)
+                            .background(AppTheme.gamingAccentGradient)
+                            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                    .stroke(Color.white.opacity(0.15), lineWidth: 1)
+                            )
+                            .shadow(color: AppTheme.gamingBlue.opacity(0.28), radius: 6, x: 0, y: 2)
+                    }
+                    .buttonStyle(GamingPressButtonStyle(scale: 0.985))
+                }
+
+                if index < NovaXDeveloperDirectory.contacts.count - 1 {
+                    Rectangle()
+                        .fill(AppTheme.borderHairline.opacity(0.8))
+                        .frame(height: 1)
+                }
+            }
+        }
+    }
+}
+
 // MARK: - Geometry match helpers
 
 /// Helper dùng chung cho logo morph: shared namespace constant
@@ -722,8 +724,7 @@ enum SplashGeometryNamespace {
 // MARK: - MotionReduce helper
 
 enum MotionPreference {
-    static var isReduced: Bool { UIAccessibility.isReduceMotionEnabled }
-    static var pressAnimation: Animation {
-        isReduced ? .easeOut(duration: 0.08) : .spring(response: 0.24, dampingFraction: 0.88)
+    static var isReduced: Bool {
+        UIAccessibility.isReduceMotionEnabled
     }
 }

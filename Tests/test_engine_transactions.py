@@ -1,11 +1,17 @@
-"""Execute actual engine provenance, gate and coordinator dispatch on isolated I/O."""
+"""Execute actual engine provenance, strict restore and desired-OFF policy.
+
+Production methods/registry are extracted intact. Native restoration is a
+controlled boundary; temporary files prove failed OFF attempts retain existing
+target, package, journal, backup and provenance bytes. Direct transaction I/O is
+covered separately by DirectTransactionProvenanceSelfCheck.
+"""
 from pathlib import Path
 import os
 import shutil
 import subprocess
 import tempfile
 import unittest
-from check_airlift_pairing_finish import extract_function
+from source_extract import extract_function
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -13,7 +19,7 @@ ROOT = Path(__file__).resolve().parents[1]
 class EngineTransactions(unittest.TestCase):
     def test_actual_coordinator_and_provenance(self):
         native = shutil.which('swiftc')
-        distro = os.environ.get('ASTRA_SWIFT_WSL_DISTRIBUTION')
+        distro = os.environ.get('NOVAX_SWIFT_WSL_DISTRIBUTION')
         if native:
             compiler, translate = [native], str
             execute = lambda binary: [str(binary)]
@@ -25,7 +31,7 @@ class EngineTransactions(unittest.TestCase):
                 return '/mnt/' + value[0].lower() + value[2:]
             execute = lambda binary: ['wsl', '-d', distro, '--', translate(binary)]
         else:
-            self.skipTest('requires Swift; ASTRA_SWIFT_WSL_DISTRIBUTION enables Windows checks')
+            self.skipTest('requires Swift; NOVAX_SWIFT_WSL_DISTRIBUTION enables Windows checks')
         transaction = (ROOT / 'ThreeOneOSFive/helpers/PatchTransaction.swift').read_text(encoding='utf-8')
         begin = transaction.index('enum PatchApplicationState:')
         end = transaction.index('enum PatchTransaction {')
@@ -39,54 +45,39 @@ class EngineTransactions(unittest.TestCase):
         coordinator = (ROOT / 'ThreeOneOSFive/helpers/StorageEngineCoordinator.swift').read_text(encoding='utf-8')
         source += '\n@MainActor final class StorageEngineCoordinator {\n'
         source += '''
-let objectWillChange=FixturePublisher()
-let isAirTrafficEngineLinked=true
 static let shared=StorageEngineCoordinator()
-var isAirLiftActive:Bool { ExploitSupportPolicy.currentStorageMode == .airLift }
 func applicationStore() throws -> PatchEngineApplicationStore { Fixture.store }
 '''
-        for signature in ['private func airLiftAppliedKey(', 'func isProjectAppliedThroughAirLift(',
-                          'func projectApplicationState(', 'func applyPatchProject(', 'func applyPatchProjectInOperation(']:
+        for signature in ['func projectApplicationState(', 'func applyPatchProject(', 'func applyPatchProjectInOperation(']:
             source += extract_function(coordinator, signature) + '\n'
         source += '}\n'
         feature = (ROOT / 'ThreeOneOSFive/helpers/FeaturePatchService.swift').read_text(encoding='utf-8')
-        source += feature.split('// BEGIN CATALOG OPERATION PROGRESS', 1)[1].split('// END CATALOG OPERATION PROGRESS', 1)[0].split('\n', 1)[1]
-        source += feature[feature.index('struct PatchRestoreConfirmation:'):feature.index('struct PatchCategory:')]
+        source += feature[feature.index('// BEGIN CATALOG OPERATION PROGRESS'):feature.index('// END CATALOG OPERATION PROGRESS')]
         source += '''
 @MainActor final class FeaturePatchService {
-let independentCatalogToggles = false
+var patchOperation:FeaturePatchOperationProgress?
+var cancelCatalogOperation:(()->Void)?
 let defaults=UserDefaults.standard
 var catalogApplications:CatalogPatchApplicationRegistry { CatalogPatchApplicationRegistry(defaults:defaults) }
 var patchProjectsDir:URL { Fixture.root }
 var applicationRevision=0
-var patchOperation:FeaturePatchOperationProgress?
-private var cancelCatalogOperation:(()->Void)?
-private var catalogOperationCancellation:FeaturePatchOperationCancellation?
-private var verifiedCatalogVariantsByPatchID:[Int:Set<String>]=[:]
-private var verifiedCatalogAuthRevision:UInt64?
 func patchStorageSlug(_ patch:PatchItem)->String { patch.identity }
-// Busy/inventory presentation has separate actual-method coverage in
-// test_catalog_recovery; this fixture keeps the original provenance scope.
-private func beginPatchOperation() {}
-private func endPatchOperation() {}
-private func refreshRecoveryItems() {}
-private func setRequestedEnabled(_ value:Bool,identity:String) {}
-// Display metadata is an I/O boundary in this provenance fixture. The real
-// inventory/resolver and preference-loss cases run in test_catalog_recovery.
-private func readRecoveryMetadata() throws -> [CatalogRecoveryMetadata] { [] }
+func attemptEnable(_ patch:PatchItem,newProjectID:UUID) throws {
+    try requirePatchEnableAllowed(patch)
+    catalogApplications.associate(newProjectID,with:patchStorageSlug(patch))
+    Fixture.enableAssociations += 1
+}
 '''
-        for signature in ['func restorePatch(', 'private func restorePatchInOperation(',
-                          'func cancelPatchOperation(identity:', 'private func cancelPatchOperation(operationID:',
-                          'private func markPatchCancellationPending(', 'private func updatePatchOperation(',
-                          'private func beginPatchCommit(', 'static func isPatchOperationCancellation(',
-                          'private func withCatalogOperation<',
-                          'private func withAuthenticatedPatchOperation<', 'private func catalogProjectID(',
-                          'private func activeCatalogProjectIDs(', 'private func catalogLookupIdentities(',
-                          'private func requireCurrentCatalogForGeneric(',
-                          'private func restoreReceipt(', 'private func restoreProjectInOperation(',
-                          'private func clearRestoredAssociations(', 'func patchApplicationState(']:
+        for signature in ['func cancelPatchOperation(', 'private func updatePatchOperation(', 'private func withCatalogOperation<T:',
+                          'func restorePatch(', 'func disablePatch(', 'private func patchDisableBinding(',
+                          'func isPatchDisabledPendingRestore(', 'func isPatchToggleOn(',
+                          'private func requirePatchEnableAllowed(',
+                          'private func restorePatchInOperation(', 'func patchApplicationState(']:
             source += extract_function(feature, signature) + '\n'
         source += '}\n'
+        apply = extract_function(feature, 'private func applyPatchInOperation(')
+        self.assertLess(apply.index('try requirePatchEnableAllowed(patch)'), apply.index('downloadPatch('))
+        self.assertLess(apply.index('try requirePatchEnableAllowed(patch)'), apply.index('catalogApplications.associateDurably('))
         with tempfile.TemporaryDirectory() as directory:
             actual = Path(directory) / 'ActualCoordinator.swift'
             actual.write_text(source, encoding='utf-8')

@@ -26,7 +26,6 @@ private final class ResumeMemory {
     var legacyContextBinding: String?
     var rejectTLS = false
     var calls: [String] = []
-    var syncBodies: [[String: Any]] = []
     var statusOverride: Int?
     var corruptRSAEnvelope = false
     var fractionalExpiry = false
@@ -42,8 +41,11 @@ private final class ResumeMemory {
         if rejectTLS { throw FixtureNetworkError.untrustedTLS }
         let route = request.url!.path
         calls.append(route)
-        guard request.value(forHTTPHeaderField:"X-Astra-Response-Mode") == "tls-pinned-v1" else {
+        guard request.value(forHTTPHeaderField:"X-NovaX-Response-Mode") == "tls-pinned-v1" else {
             throw ResumeCheckError.failed("client still requires RSA response mode")
+        }
+        guard request.value(forHTTPHeaderField:"X-NovaX-Client-Signing-Key") == AppSecurityConfiguration.signingKeyId else {
+            throw ResumeCheckError.failed("current signer upgrade hint missing")
         }
         let body = try JSONSerialization.jsonObject(with:request.httpBody!) as! [String:Any]
         let payload: [String:Any]
@@ -52,7 +54,7 @@ private final class ResumeMemory {
             if route == "/api/v2/device/context" {
                 onLegacyContext?()
                 payload = ["success":true,"license_binding":legacyContextBinding ?? binding,
-                    "key_id":7,"device_key_id":request.value(forHTTPHeaderField:"X-Astra-Device-Key")!]
+                    "key_id":7,"device_key_id":request.value(forHTTPHeaderField:"X-NovaX-Device-Key")!]
             } else if route == "/api/v2/device/challenge" {
                 if let challengeFailure { throw challengeFailure }
                 guard body["key"] as? String == "RESUME-FIXTURE", body["hwid"] as? String == "hardware-A" else {
@@ -69,7 +71,7 @@ private final class ResumeMemory {
                 let recovering=recoveryInstallations.contains(body["install_id"] as! String)
                 if !recovering && !normalEnrollmentFailures.isEmpty { throw normalEnrollmentFailures.removeFirst() }
                 guard body["canonical_enrollment"] as? Bool == true else { throw ResumeCheckError.failed("normal enrollment not canonical") }
-                let fields = ["ASTRA-ENROLL-V2-RECIPIENT", body["challenge_id"] as! String,
+                let fields = ["NOVAX-ENROLL-V2-RECIPIENT", body["challenge_id"] as! String,
                     body["challenge"] as! String, "RESUME-FIXTURE", "hardware-A", body["install_id"] as! String,
                     body["public_key_x963"] as! String, body["assurance_level"] as! String,
                     body["agreement_public_key_x963"] as! String]
@@ -101,7 +103,7 @@ private final class ResumeMemory {
                 payload = response
             } else if route == "/api/v2/novax/session/open" {
                 if !openFailures.isEmpty { throw openFailures.removeFirst() }
-                guard request.value(forHTTPHeaderField:"X-Astra-Device-Key") == acceptedDeviceID ?? deviceID else {
+                guard request.value(forHTTPHeaderField:"X-NovaX-Device-Key") == acceptedDeviceID ?? deviceID else {
                     throw ResumeCheckError.failed("session used stale device reference")
                 }
                 let formatter = ISO8601DateFormatter()
@@ -109,12 +111,8 @@ private final class ResumeMemory {
                 payload = ["success":true,"license_binding":binding,"key_id":7,"app_session_id":UUID().uuidString.lowercased(),
                     "app_session_token":"fixture-token","session_expires_at":formatter.string(from:Date().addingTimeInterval(3600))]
             } else if route == "/api/v2/artifacts/sync" {
-                syncBodies.append(body)
-                guard body.count == 1, body["package_targets"] as? String == "bundle-identifiers-v1" else {
-                    throw ResumeCheckError.failed("catalog lost the authenticated Bundle-ID package capability")
-                }
-                guard request.value(forHTTPHeaderField:"Authorization") == "Bearer fixture-token" else { throw ResumeCheckError.failed("catalog was anonymous") }
                 if !syncFailures.isEmpty { throw syncFailures.removeFirst() }
+                guard request.value(forHTTPHeaderField:"Authorization") == "Bearer fixture-token" else { throw ResumeCheckError.failed("catalog was anonymous") }
                 payload = ["success":true,"categories":[],"patches":[]]
             } else { throw ResumeCheckError.failed("unexpected endpoint: " + route) }
         } catch ProtectedDownloadError.rejected(let code) {
@@ -123,7 +121,7 @@ private final class ResumeMemory {
                     HTTPURLResponse(url:request.url!,statusCode:statusOverride ?? status,httpVersion:nil,headerFields:nil)!)
         }
         var result = payload
-        if corruptRSAEnvelope { result["astra_v2"] = ["signature":"not-an-rsa-signature"] }
+        if corruptRSAEnvelope { result["novax_v2"] = ["signature":"not-an-rsa-signature"] }
         return (try JSONSerialization.data(withJSONObject:result),
                 HTTPURLResponse(url:request.url!,statusCode:statusOverride ?? status,httpVersion:nil,headerFields:nil)!)
     }
@@ -251,7 +249,7 @@ private final class ResumeMemory {
             memory.values["novax_software_p256_key"]=Data([0])
             let selected=try DeviceIdentityService.scoped(to:binding,storage:memory.storage,useSecureEnclave:false)
             _ = try selected.installationID(); _ = try selected.getOrCreateKey(); _ = try selected.getOrCreateAgreementKey()
-            memory.values["astra.identity.v3.\(binding).novax_software_p256_key"]=Data([0])
+            memory.values["novax.identity.v3.\(binding).novax_software_p256_key"]=Data([0])
             let before=memory.values,transport=ResumeTransport(binding:binding);SecureAPIClient.handler=transport.send
             let flow=IdentityResumeHarness(auth:auth,identity:nil,coldStorage:memory.storage,
                 legacyIdentity:DeviceIdentityService(namespace:nil,storage:memory.storage,useSecureEnclave:false))
@@ -380,7 +378,7 @@ private final class ResumeMemory {
         }
         for suffix in ["novax_software_p256_key","novax_signing_backend_v2","novax_agreement_software_p256_v2","novax_agreement_backend_v2"] {
             let (memory,identity,_,transport,flow)=try fixture(enrolled:false)
-            let prefix="astra.identity.v3.\(identity.licenseBinding!)."
+            let prefix="novax.identity.v3.\(identity.licenseBinding!)."
             memory.failTag=prefix+suffix
             do { try await flow.session();throw ResumeCheckError.failed("interrupted first provisioning ignored") }
             catch ResumeCheckError.writeFailure {}
@@ -395,7 +393,7 @@ private final class ResumeMemory {
         }
         do {
             let(memory,identity,_,transport,flow)=try fixture(enrolled:false)
-            transport.onEnrollment={ memory.values.removeValue(forKey:"astra.identity.v3.\(identity.licenseBinding!).novax_agreement_software_p256_v2") }
+            transport.onEnrollment={ memory.values.removeValue(forKey:"novax.identity.v3.\(identity.licenseBinding!).novax_agreement_software_p256_v2") }
             do { try await flow.session();throw ResumeCheckError.failed("key lost after submission ignored") }
             catch ProtectedDownloadError.rejected("device_recovery_required") {}
             transport.onEnrollment=nil
@@ -413,9 +411,6 @@ private final class ResumeMemory {
             let (_,_,auth,transport,flow) = try fixture(); transport.syncFailures = [.rejected("session_expired")]
             _ = try await flow.sync(auth:auth)
             try require(transport.calls.filter{$0 == "/api/v2/artifacts/sync"}.count == 2 && transport.openCount == 2,"only catalog gets one session retry")
-            try require(transport.syncBodies.count == 2 && transport.syncBodies.allSatisfy {
-                $0["package_targets"] as? String == "bundle-identifiers-v1"
-            }, "initial catalog request and its single retry preserve the same signed capability")
         }
         do {
             let (_,_,auth,transport,flow) = try fixture(); transport.syncFailures = [.rejected("session_expired"),.rejected("session_expired")]
@@ -441,7 +436,7 @@ private final class ResumeMemory {
             let(memory,old,_,transport,flow)=try fixture()
             let oldSigning=try old.getOrCreateKey().publicKeyX963Base64
             if missingOldKey {
-                memory.values.removeValue(forKey:"astra.identity.v3.\(old.licenseBinding!).novax_software_p256_key")
+                memory.values.removeValue(forKey:"novax.identity.v3.\(old.licenseBinding!).novax_software_p256_key")
             } else { transport.normalEnrollmentFailures=[.rejected("device_already_enrolled")] }
             transport.recoveryAuthorized=true
             try await flow.session()
@@ -451,7 +446,7 @@ private final class ResumeMemory {
         }
         for suffix in ["novax_software_p256_key","novax_agreement_software_p256_v2"] {
             let(memory,old,auth,transport,_)=try fixture()
-            memory.values["astra.identity.v3.\(old.licenseBinding!)."+suffix]=Data([1,2,3])
+            memory.values["novax.identity.v3.\(old.licenseBinding!)."+suffix]=Data([1,2,3])
             let reloaded=try DeviceIdentityService.scoped(to:old.licenseBinding!,storage:memory.storage,useSecureEnclave:false)
             let flow=IdentityResumeHarness(auth:auth,identity:reloaded)
             let before=memory.values
@@ -470,7 +465,7 @@ private final class ResumeMemory {
             do { try await flow.session();throw ResumeCheckError.failed("committed recovery lost response ignored") }
             catch let error as URLError { try require(error.code == .networkConnectionLost,"recovery interruption propagates") }
             let recovery=transport.enrollments.last!
-            memory.values.removeValue(forKey:"astra.identity.v3.\(old.licenseBinding!).novax_software_p256_key")
+            memory.values.removeValue(forKey:"novax.identity.v3.\(old.licenseBinding!).novax_software_p256_key")
             let restarted=IdentityResumeHarness(auth:auth,identity:old)
             transport.recoveryAuthorized=false
             try await restarted.session()

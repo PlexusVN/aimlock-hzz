@@ -1,12 +1,19 @@
 import SwiftUI
 import UIKit
 
-/// Compact identity, license, device details and session controls.
+/// ProfileView - 2026 enterprise Hồ sơ dễ đọc:
+/// - Hero: logo + NovaX + Phiên bản + PREMIUM + status "Hoạt động".
+/// - License card (key) - nền đen, copy dễ.
+/// - Lưới 2 cột HWID/Ngày/Ngày hết hạn/Loại key/Còn lại (responsive về 1 cột trên màn nhỏ).
+/// - Hàng trạng thái key riêng.
+/// - Phiên bản & cập nhật: số to + nút kiểm tra.
+/// - Phiên đăng nhập: nút Đăng xuất key (chevron).
+/// - Modal xác nhận đăng xuất key.
 struct ProfileView: View {
     var showSystemDashboard: Binding<Bool>? = nil
     @EnvironmentObject private var auth: AuthManager
     @ObservedObject private var updateManager = UpdateManager.shared
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
     @State private var showLogoutModal: Bool = false
     @State private var appear: Bool = false
 
@@ -16,38 +23,41 @@ struct ProfileView: View {
     var body: some View {
         NavigationStack {
             ScrollView {
-                VStack(spacing: 12) {
+                VStack(spacing: 15) {
+                    // 1. Hero card
                     profileHero
+                        .opacity(appear ? 1 : 0)
+                        .offset(y: appear ? 0 : 12)
+
+                    // 2. Thông tin key
                     licenseCard
+                        .opacity(appear ? 1 : 0)
+                        .offset(y: appear ? 0 : 12)
+
+                    // 3. Phiên bản & cập nhật
                     updateCard
+                        .opacity(appear ? 1 : 0)
+                        .offset(y: appear ? 0 : 12)
+
+                    // 4. Phiên đăng nhập - Đăng xuất key
                     sessionCard
+                        .opacity(appear ? 1 : 0)
+                        .offset(y: appear ? 0 : 12)
+
+                    // 5. Nhà phát triển
+                    developerCard
+                        .opacity(appear ? 1 : 0)
+                        .offset(y: appear ? 0 : 12)
+
+                    Spacer().frame(height: 120)
                 }
                 .padding(.horizontal, 16)
                 .padding(.top, 8)
-                .padding(.bottom, 104)
-                .opacity(appear ? 1 : 0)
-                .offset(y: appear || reduceMotion ? 0 : 10)
             }
             .background(MeshBackground())
-            .appVideoNavigationSurface()
             .navigationTitle("Hồ sơ")
             .navigationBarTitleDisplayMode(.inline)
-            .tint(AppTheme.gamingText)
-            .toolbar {
-                ToolbarItem(placement: .navigationBarTrailing) {
-                    Button {
-                        Haptics.light()
-                        showSystemDashboard?.wrappedValue = true
-                    } label: {
-                        Image(systemName: "gearshape.fill")
-                            .font(.system(size: 15, weight: .semibold))
-                            .foregroundStyle(AppTheme.gamingText)
-                            .frame(width: 32, height: 32)
-                            .background(AppTheme.gamingSurface, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                            .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).stroke(AppTheme.gamingBorder, lineWidth: 1))
-                    }
-                }
-            }
+            .tint(AppTheme.gamingBlueBright)
             .overlay {
                 if showLogoutModal {
                     logoutConfirmModal
@@ -57,246 +67,504 @@ struct ProfileView: View {
             }
         }
         .onAppear {
-            withAnimation(.easeOut(duration: reduceMotion ? 0.12 : 0.28)) { appear = true }
+            withAnimation(.easeOut(duration: 0.55)) { appear = true }
         }
     }
 
-    // MARK: - Identity
+    // MARK: - Hero card
 
     private var profileHero: some View {
-        HStack(spacing: 13) {
-            AppLogo(size: 56)
-                .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).stroke(AppTheme.grey400.opacity(0.5), lineWidth: 1))
+        HStack(spacing: 14) {
+            AppLogo(size: 70)
+                .saturation(0)
+                .contrast(1.08)
+                .background(AppTheme.paperRaised)
+                .clipShape(RoundedRectangle(cornerRadius: 19, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 19, style: .continuous)
+                        .stroke(AppTheme.gamingBorderGradient.opacity(0.4), lineWidth: 1)
+                )
+                .shadow(color: Color.black.opacity(0.10), radius: 8, x: 0, y: 4)
 
             VStack(alignment: .leading, spacing: 5) {
                 Text("Aimlock Hzz")
-                    .font(.system(size: 22, weight: .bold))
-                    .foregroundStyle(AppTheme.gamingText)
-                    .kerning(-0.5)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.8)
-                Text("v\(Self.version) · Build \(Self.build)")
-                    .font(.system(size: 11, design: .monospaced))
-                    .foregroundStyle(AppTheme.gamingTextSecondary)
-                HStack(spacing: 7) {
-                    Text(keyTypeLabel.uppercased())
-                        .font(.system(size: 9, weight: .bold, design: .monospaced))
-                        .foregroundStyle(AppTheme.gamingText)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 4)
-                        .background(AppTheme.gamingSurfaceRaised, in: RoundedRectangle(cornerRadius: 4, style: .continuous))
-                    HStack(spacing: 5) {
-                        Circle().fill(keyStatusColor).frame(width: 5, height: 5)
-                        Text(keyStatusLabel)
-                            .font(.system(size: 10, weight: .medium))
-                            .foregroundStyle(keyStatusColor)
-                    }
-                }
+                    .font(.system(size: 26, weight: .bold, design: .rounded))
+                    .foregroundStyle(AppTheme.gamingAccentGradient)
+                    .kerning(-0.6)
+
+                Text("Phiên bản \(Self.version)")
+                    .font(.system(size: 13))
+                    .foregroundStyle(AppTheme.grey500)
+
+                Text("PREMIUM")
+                    .font(.system(size: 9, weight: .heavy, design: .monospaced))
+                    .foregroundStyle(AppTheme.gamingBlueBright)
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 4)
+                    .background(AppTheme.gamingSurfaceRaised)
+                    .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 7, style: .continuous)
+                            .stroke(AppTheme.gamingBorderGradient.opacity(0.4), lineWidth: 0.8)
+                    )
             }
-            Spacer(minLength: 0)
+            Spacer()
+
+            HStack(spacing: 5) {
+                Circle()
+                    .fill(AppTheme.statusSuccess)
+                    .frame(width: 7, height: 7)
+                Text("Hoạt động")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(AppTheme.statusSuccess)
+            }
+            .padding(.horizontal, 9)
+            .padding(.vertical, 7)
+            .background(AppTheme.gamingSurfaceRaised)
+            .clipShape(Capsule())
+            .overlay(
+                Capsule().stroke(AppTheme.statusSuccess.opacity(0.3), lineWidth: 0.8)
+            )
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(14)
-        .background(AppTheme.gamingSurface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(AppTheme.gamingBorder, lineWidth: 1))
+        .frame(minHeight: 112, alignment: .center)
+        .padding(19)
+        .background(AppTheme.paperRaised)
+        .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 24, style: .continuous)
+                .stroke(AppTheme.gamingBorderGradient.opacity(0.45), lineWidth: 1)
+        )
+        .shadow(color: Color.black.opacity(0.05), radius: 14, x: 0, y: 6)
     }
 
-    // MARK: - License and device
+    // MARK: - License card
 
     private var licenseCard: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 8) {
-                Image(systemName: "key.fill")
-                    .font(.system(size: 15, weight: .semibold))
-                Text("License & thiết bị")
-                    .font(.system(size: 15, weight: .semibold))
-            }
-            .foregroundStyle(AppTheme.gamingText)
-            .padding(.bottom, 2)
-
-            HStack(spacing: 10) {
-                VStack(alignment: .leading, spacing: 6) {
-                    Text("LICENSE KEY")
-                        .font(.system(size: 9, weight: .bold, design: .monospaced))
-                        .tracking(0.9)
-                        .foregroundStyle(AppTheme.gamingTextSecondary)
-                    Text(auth.licenseKey.isEmpty ? "Chưa kích hoạt" : auth.licenseKey)
-                        .font(.system(size: 15, weight: .semibold, design: .monospaced))
-                        .foregroundStyle(AppTheme.gamingText)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
+        VStack(alignment: .leading, spacing: 0) {
+            // Section header
+            HStack(spacing: 12) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 13, style: .continuous)
+                        .fill(
+                            LinearGradient(
+                                colors: [AppTheme.gamingBlue.opacity(0.28), AppTheme.gamingViolet.opacity(0.20)],
+                                startPoint: .topLeading,
+                                endPoint: .bottomTrailing
+                            )
+                        )
+                        .frame(width: 42, height: 42)
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 13, style: .continuous)
+                                .stroke(AppTheme.gamingBorderGradient.opacity(0.6), lineWidth: 1)
+                        )
+                    Image(systemName: "key.fill")
+                        .font(.system(size: 18, weight: .bold))
+                        .foregroundStyle(AppTheme.gamingBlueBright)
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                Button {
-                    Haptics.light()
-                    UIPasteboard.general.string = auth.licenseKey
-                    Haptics.success()
-                } label: {
-                    Image(systemName: "doc.on.doc")
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(AppTheme.gamingText)
-                        .frame(width: 32, height: 32)
-                        .background(AppTheme.gamingSurfaceRaised, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-                        .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).stroke(AppTheme.gamingBorder, lineWidth: 1))
-                }
-                .buttonStyle(GamingPressButtonStyle())
-                .accessibilityLabel("Sao chép license key")
-            }
-            .padding(12)
-            .background(AppTheme.gamingBackgroundRaised, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).stroke(AppTheme.grey400.opacity(0.45), lineWidth: 1))
 
-            HStack(spacing: 9) {
-                Image(systemName: "iphone")
-                    .font(.system(size: 16, weight: .medium))
-                    .foregroundStyle(AppTheme.gamingTextSecondary)
-                    .frame(width: 20)
-                VStack(alignment: .leading, spacing: 5) {
-                    Text("HWID THIẾT BỊ")
-                        .font(.system(size: 9, weight: .bold, design: .monospaced))
-                        .foregroundStyle(AppTheme.gamingTextSecondary)
-                    Text(auth.hwid)
-                        .font(.system(size: 11, weight: .medium, design: .monospaced))
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("Thông tin key")
+                        .font(.system(size: 17, weight: .semibold))
                         .foregroundStyle(AppTheme.gamingText)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
+                        .kerning(-0.25)
+                    Text("Thông tin kích hoạt trên thiết bị này")
+                        .font(.system(size: 12))
+                        .foregroundStyle(AppTheme.grey500)
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
+                Spacer()
             }
-            .padding(10)
-            .background(AppTheme.gamingBackgroundRaised, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+            .padding(.bottom, 17)
 
+            // License dark block
+            VStack(alignment: .leading, spacing: 10) {
+                HStack {
+                    HStack(spacing: 6) {
+                        Image(systemName: "shield.lefthalf.filled")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(AppTheme.gamingBlueBright)
+                        Text("LICENSE KEY")
+                            .font(.system(size: 10, weight: .heavy, design: .monospaced))
+                            .foregroundStyle(AppTheme.gamingBlueBright)
+                            .tracking(1.1)
+                    }
+                    Spacer()
+                    Button {
+                        Haptics.light()
+                        UIPasteboard.general.string = auth.licenseKey
+                        Haptics.success()
+                    } label: {
+                        Image(systemName: "doc.on.doc.fill")
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(AppTheme.gamingBlueBright)
+                            .frame(width: 34, height: 34)
+                            .background(AppTheme.gamingSurfaceRaised)
+                            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                    .stroke(AppTheme.gamingBorderGradient.opacity(0.4), lineWidth: 0.8)
+                            )
+                    }
+                    .buttonStyle(.plain)
+                }
+                Text(auth.licenseKey.isEmpty ? "Chưa kích hoạt" : auth.licenseKey)
+                    .font(.system(size: 18, weight: .bold, design: .monospaced))
+                    .foregroundStyle(AppTheme.gamingAccentGradient)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+            }
+            .padding(17)
+            .background(
+                LinearGradient(
+                    colors: [
+                        Color(hex: 0x1B1D1F),
+                        Color(hex: 0x222426),
+                        Color(hex: 0x2C2F33)
+                    ],
+                    startPoint: .topLeading,
+                    endPoint: .bottomTrailing
+                )
+            )
+            .clipShape(RoundedRectangle(cornerRadius: 17, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 17, style: .continuous)
+                    .stroke(AppTheme.gamingBorderGradient, lineWidth: 1.2)
+            )
+            .shadow(color: AppTheme.gamingBlue.opacity(0.18), radius: 10, x: 0, y: 4)
+
+            // Info grid (2 cột, tự về 1 cột <380px)
             infoGrid
+
+            // Trạng thái key - tách riêng
+            HStack(spacing: 8) {
+                Circle().fill(keyStatusColor).frame(width: 7, height: 7)
+                Text("Trạng thái key")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(AppTheme.grey500)
+                Spacer()
+                Text(keyStatusLabel)
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(keyStatusColor)
+            }
+            .padding(.horizontal, 15)
+            .padding(.vertical, 14)
+            .background(AppTheme.gamingSurfaceRaised)
+            .clipShape(RoundedRectangle(cornerRadius: 15, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 15, style: .continuous)
+                    .stroke(AppTheme.grey200, lineWidth: 1)
+            )
+            .padding(.top, 12)
         }
-        .padding(14)
-        .background(AppTheme.gamingSurface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(AppTheme.gamingBorder, lineWidth: 1))
+        .padding(20)
+        .background(AppTheme.paperRaised)
+        .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 24, style: .continuous)
+                .stroke(AppTheme.gamingBorderGradient.opacity(0.45), lineWidth: 1)
+        )
+        .shadow(color: Color.black.opacity(0.06), radius: 18, x: 0, y: 8)
     }
 
     private var infoGrid: some View {
-        LazyVGrid(columns: [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)], spacing: 8) {
-            infoCell(icon: "calendar", label: "Ngày kích hoạt",
+        // 2 cột, nếu HWID quá dài thì cho full width
+        let columns = [
+            GridItem(.flexible(), spacing: 10),
+            GridItem(.flexible(), spacing: 10)
+        ]
+        return LazyVGrid(columns: columns, spacing: 10) {
+            infoCell(icon: "iphone.gen3", label: "HWID thiết bị",
+                     value: auth.hwid, isMono: true, fullWidth: true)
+            infoCell(icon: "calendar.badge.clock", label: "Ngày kích hoạt",
                      value: formatDate(auth.expiresAt.map { $0.addingTimeInterval(-86400 * 30) }))
-            infoCell(icon: "calendar.badge.clock", label: "Ngày hết hạn",
+            infoCell(icon: "calendar.badge.exclamationmark", label: "Ngày hết hạn",
                      value: auth.expiresAt.map(formatDate) ?? "Không xác định")
-            infoCell(icon: "shield.lefthalf.filled", label: "Loại key", value: keyTypeLabel)
-            infoCell(icon: "timer", label: "Thời gian còn lại", value: remainingTime)
+            infoCell(icon: "tag.fill", label: "Loại key",
+                     value: keyTypeLabel)
+            infoCell(icon: "clock.arrow.circlepath", label: "Thời gian còn lại",
+                     value: remainingTime)
         }
+        .padding(.top, 12)
     }
 
-    private func infoCell(icon: String, label: String, value: String) -> some View {
-        VStack(alignment: .leading, spacing: 5) {
-            HStack(spacing: 4) {
-                Image(systemName: icon).font(.system(size: 9, weight: .medium))
+    private func infoCell(icon: String, label: String, value: String, isMono: Bool = false, fullWidth: Bool = false) -> some View {
+        VStack(alignment: .leading, spacing: 7) {
+            HStack(spacing: 5) {
+                Image(systemName: icon)
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(AppTheme.grey500)
                 Text(label.uppercased())
-                    .font(.system(size: 9, weight: .semibold))
-                    .tracking(0.2)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.8)
+                    .font(.system(size: 10, weight: .bold, design: .monospaced))
+                    .tracking(0.4)
+                    .foregroundStyle(AppTheme.grey500)
             }
-            .foregroundStyle(AppTheme.gamingTextSecondary)
             Text(value)
-                .font(.system(size: 13, weight: .semibold))
+                .font(.system(size: fullWidth ? 13 : 15, weight: .semibold,
+                              design: fullWidth || isMono ? .monospaced : .rounded))
                 .foregroundStyle(AppTheme.gamingText)
-                .lineLimit(2)
+                .lineLimit(fullWidth ? 1 : 2)
+                .truncationMode(.middle)
         }
-        .frame(maxWidth: .infinity, minHeight: 31, alignment: .leading)
-        .padding(.horizontal, 10)
-        .padding(.vertical, 9)
-        .background(AppTheme.gamingBackgroundRaised, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(14)
+        .background(AppTheme.grey50)
+        .clipShape(RoundedRectangle(cornerRadius: 15, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 15, style: .continuous)
+                .stroke(AppTheme.grey200, lineWidth: 1)
+        )
+        .gridCellColumns(fullWidth ? 2 : 1)
     }
 
-    // MARK: - App version
+    // MARK: - Update card
 
     private var updateCard: some View {
-        VStack(alignment: .leading, spacing: 9) {
-            HStack(spacing: 10) {
-                Image(systemName: "arrow.down.circle")
-                    .font(.system(size: 17, weight: .medium))
-                    .foregroundStyle(AppTheme.gamingText)
-                    .frame(width: 32, height: 32)
-                    .background(AppTheme.gamingSurfaceRaised, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
-                VStack(alignment: .leading, spacing: 4) {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(spacing: 12) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 13, style: .continuous)
+                        .fill(
+                            LinearGradient(
+                                colors: [AppTheme.gamingBlue.opacity(0.28), AppTheme.gamingViolet.opacity(0.20)],
+                                startPoint: .topLeading,
+                                endPoint: .bottomTrailing
+                            )
+                        )
+                        .frame(width: 42, height: 42)
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 13, style: .continuous)
+                                .stroke(AppTheme.gamingBorderGradient.opacity(0.6), lineWidth: 1)
+                        )
+                    Image(systemName: "arrow.triangle.2.circlepath")
+                        .font(.system(size: 18, weight: .bold))
+                        .foregroundStyle(AppTheme.gamingBlueBright)
+                }
+
+                VStack(alignment: .leading, spacing: 3) {
                     Text("Phiên bản & cập nhật")
-                        .font(.system(size: 14, weight: .semibold))
+                        .font(.system(size: 17, weight: .semibold))
                         .foregroundStyle(AppTheme.gamingText)
-                    Text("\(Self.version) · Build \(Self.build)")
-                        .font(.system(size: 11, design: .monospaced))
-                        .foregroundStyle(AppTheme.gamingTextSecondary)
+                        .kerning(-0.25)
+                    Text("Thông tin bản dựng hiện tại")
+                        .font(.system(size: 12))
+                        .foregroundStyle(AppTheme.grey500)
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                Button {
-                    Haptics.medium()
-                    updateManager.checkForUpdate(showFeedback: true)
-                } label: {
-                    Group {
-                        if updateManager.isChecking {
-                            ProgressView().tint(AppTheme.gamingText).scaleEffect(0.8)
-                        } else {
-                            Text("Kiểm tra").font(.system(size: 12, weight: .semibold))
-                        }
+                Spacer()
+            }
+
+            Divider().background(AppTheme.grey200)
+
+            HStack(spacing: 0) {
+                VStack(alignment: .leading, spacing: 5) {
+                    Text("PHIÊN BẢN")
+                        .font(.system(size: 10, weight: .heavy, design: .monospaced))
+                        .foregroundStyle(AppTheme.grey500)
+                        .tracking(0.8)
+                    HStack(alignment: .lastTextBaseline, spacing: 9) {
+                        Text(Self.version)
+                            .font(.system(size: 30, weight: .bold, design: .rounded))
+                            .foregroundStyle(AppTheme.gamingAccentGradient)
+                            .kerning(-1)
+                        Text("Build \(Self.build)")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(AppTheme.grey500)
                     }
-                    .foregroundStyle(AppTheme.gamingText)
-                    .frame(minWidth: 64, minHeight: 44)
-                    .background(AppTheme.gamingBackgroundRaised, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
-                    .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).stroke(AppTheme.gamingBorder, lineWidth: 1))
                 }
-                .buttonStyle(GamingPressButtonStyle())
-                .disabled(updateManager.isChecking)
-                .accessibilityLabel(updateManager.isChecking ? "Đang kiểm tra cập nhật" : "Kiểm tra cập nhật")
-            }
-            HStack(spacing: 5) {
-                Circle().fill(updateStatusPresentation.color).frame(width: 5, height: 5)
+                Spacer()
                 Text(updateStatusPresentation.label)
-                    .font(.system(size: 10, weight: .medium))
+                    .font(.system(size: 11, weight: .semibold))
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 7)
+                    .background(updateStatusPresentation.color.opacity(0.10))
+                    .overlay(
+                        Capsule()
+                            .stroke(updateStatusPresentation.color.opacity(0.24), lineWidth: 1)
+                    )
                     .foregroundStyle(updateStatusPresentation.color)
+                    .clipShape(Capsule())
             }
+            .padding(16)
+            .background(AppTheme.grey50)
+            .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .stroke(Color.black.opacity(0.05), lineWidth: 1)
+            )
+
+            Button {
+                Haptics.medium()
+                updateManager.checkForUpdate(showFeedback: true)
+            } label: {
+                HStack(spacing: 8) {
+                    if updateManager.isChecking {
+                        ProgressView().tint(AppTheme.statusInfo).scaleEffect(0.85)
+                        Text("Đang kiểm tra…")
+                            .font(.system(size: 14, weight: .semibold))
+                    } else {
+                        Image(systemName: "arrow.clockwise")
+                            .font(.system(size: 15, weight: .semibold))
+                        Text("Kiểm tra cập nhật")
+                            .font(.system(size: 14, weight: .semibold))
+                    }
+                }
+                .foregroundStyle(AppTheme.gamingText)
+                .frame(maxWidth: .infinity, minHeight: 48)
+            }
+            .buttonStyle(OutlineButtonStyle())
+            .disabled(updateManager.isChecking)
+
             if let message = updateManager.lastCheckedMessage {
-                Text(message)
-                    .font(.system(size: 11))
-                    .foregroundStyle(updateManager.updateOffer == nil ? AppTheme.statusSuccess : AppTheme.statusInfo)
-                    .fixedSize(horizontal: false, vertical: true)
+                HStack(alignment: .top, spacing: 7) {
+                    Image(systemName: updateManager.updateOffer == nil ? "checkmark.circle.fill" : "arrow.down.circle.fill")
+                    Text(message)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(updateManager.updateOffer == nil ? AppTheme.statusSuccess : AppTheme.statusInfo)
             }
         }
-        .padding(14)
-        .background(AppTheme.gamingSurface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(AppTheme.gamingBorder, lineWidth: 1))
+        .padding(20)
+        .background(AppTheme.paperRaised)
+        .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 24, style: .continuous)
+                .stroke(AppTheme.gamingBorderGradient.opacity(0.45), lineWidth: 1)
+        )
+        .shadow(color: Color.black.opacity(0.06), radius: 18, x: 0, y: 8)
     }
 
-    // MARK: - Session
+    // MARK: - Session card
 
     private var sessionCard: some View {
-        Button {
-            Haptics.medium()
-            withAnimation(.spring(response: 0.32, dampingFraction: 0.75)) {
-                showLogoutModal = true
-            }
-        } label: {
-            HStack(spacing: 10) {
-                Image(systemName: "rectangle.portrait.and.arrow.right")
-                    .font(.system(size: 16, weight: .medium))
-                    .foregroundStyle(AppTheme.statusError)
-                    .frame(width: 32, height: 32)
-                    .background(AppTheme.statusError.opacity(0.08), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("Đăng xuất key")
-                        .font(.system(size: 14, weight: .semibold))
-                        .foregroundStyle(AppTheme.gamingText)
-                    Text("Trở về màn hình nhập license key")
-                        .font(.system(size: 11))
-                        .foregroundStyle(AppTheme.gamingTextSecondary)
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(spacing: 12) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 13, style: .continuous)
+                        .fill(
+                            LinearGradient(
+                                colors: [AppTheme.gamingBlue.opacity(0.28), AppTheme.gamingViolet.opacity(0.20)],
+                                startPoint: .topLeading,
+                                endPoint: .bottomTrailing
+                            )
+                        )
+                        .frame(width: 42, height: 42)
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 13, style: .continuous)
+                                .stroke(AppTheme.gamingBorderGradient.opacity(0.6), lineWidth: 1)
+                        )
+                    Image(systemName: "rectangle.portrait.and.arrow.right")
+                        .font(.system(size: 18, weight: .bold))
+                        .foregroundStyle(AppTheme.gamingBlueBright)
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                Image(systemName: "chevron.right")
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(AppTheme.gamingTextSecondary)
+
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("Phiên đăng nhập")
+                        .font(.system(size: 17, weight: .semibold))
+                        .foregroundStyle(AppTheme.gamingText)
+                        .kerning(-0.25)
+                    Text("Quản lý license key đang sử dụng")
+                        .font(.system(size: 12))
+                        .foregroundStyle(AppTheme.grey500)
+                }
+                Spacer()
             }
-            .frame(minHeight: 36)
-            .padding(14)
-            .background(AppTheme.gamingSurface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(AppTheme.gamingBorder, lineWidth: 1))
+
+            Button {
+                Haptics.medium()
+                withAnimation(.spring(response: 0.32, dampingFraction: 0.75)) {
+                    showLogoutModal = true
+                }
+            } label: {
+                HStack(spacing: 13) {
+                    Image(systemName: "rectangle.portrait.and.arrow.right")
+                        .font(.system(size: 18, weight: .bold))
+                        .foregroundStyle(AppTheme.statusError)
+                        .frame(width: 24)
+
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("Đăng xuất key")
+                            .font(.system(size: 15, weight: .semibold))
+                            .foregroundStyle(AppTheme.gamingText)
+                        Text("Trở về màn hình nhập license key")
+                            .font(.system(size: 11))
+                            .foregroundStyle(AppTheme.grey500)
+                    }
+                    Spacer()
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(AppTheme.grey400)
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 12)
+                .frame(minHeight: 65)
+                .background(AppTheme.grey50)
+                .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 16, style: .continuous)
+                        .stroke(AppTheme.grey200, lineWidth: 1)
+                )
+            }
+            .buttonStyle(PressableButtonStyle())
         }
-        .buttonStyle(GamingPressButtonStyle())
+        .padding(20)
+        .background(AppTheme.paperRaised)
+        .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 24, style: .continuous)
+                .stroke(AppTheme.gamingBorderGradient.opacity(0.45), lineWidth: 1)
+        )
+        .shadow(color: Color.black.opacity(0.06), radius: 18, x: 0, y: 8)
+    }
+
+    // MARK: - Developer card
+
+    private var developerCard: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 13) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .fill(
+                            LinearGradient(
+                                colors: [AppTheme.gamingBlue.opacity(0.28), AppTheme.gamingViolet.opacity(0.20)],
+                                startPoint: .topLeading,
+                                endPoint: .bottomTrailing
+                            )
+                        )
+                        .frame(width: 42, height: 42)
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                .stroke(AppTheme.gamingBorderGradient.opacity(0.6), lineWidth: 1)
+                        )
+                    Image(systemName: "person.fill")
+                        .font(.system(size: 18, weight: .medium))
+                        .foregroundStyle(AppTheme.gamingBlueBright)
+                }
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("NHÀ PHÁT TRIỂN")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(AppTheme.gamingText)
+                    Text("Aimlock Hzz Developer")
+                        .font(.system(size: 12))
+                        .foregroundStyle(AppTheme.grey500)
+                }
+                Spacer()
+            }
+
+            Rectangle()
+                .fill(AppTheme.grey200)
+                .frame(height: 1)
+                .padding(.vertical, 16)
+
+            DeveloperContactsList()
+        }
+        .padding(20)
+        .background(AppTheme.paperRaised)
+        .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 24, style: .continuous)
+                .stroke(AppTheme.gamingBorderGradient.opacity(0.45), lineWidth: 1)
+        )
+        .shadow(color: Color.black.opacity(0.05), radius: 14, x: 0, y: 6)
     }
 
     // MARK: - Logout modal
@@ -314,7 +582,7 @@ struct ProfileView: View {
             VStack(spacing: 0) {
                 VStack(spacing: 14) {
                     ZStack {
-                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        RoundedRectangle(cornerRadius: 20, style: .continuous)
                             .fill(
                                 LinearGradient(
                                     colors: [AppTheme.statusError.opacity(0.25), AppTheme.gamingViolet.opacity(0.20)],
@@ -324,7 +592,7 @@ struct ProfileView: View {
                             )
                             .frame(width: 62, height: 62)
                             .overlay(
-                                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                RoundedRectangle(cornerRadius: 20, style: .continuous)
                                     .stroke(AppTheme.statusError.opacity(0.5), lineWidth: 1)
                             )
                         Image(systemName: "rectangle.portrait.and.arrow.right")
@@ -349,16 +617,16 @@ struct ProfileView: View {
                             .font(.system(size: 16))
                             .foregroundStyle(AppTheme.grey600)
                             .padding(.top, 1)
-                        Text("Thao tác này không tự khôi phục những tệp đã áp dụng.")
+                        Text("Đăng xuất sẽ kết thúc phiên sử dụng hiện tại.")
                             .font(.system(size: 12))
                             .foregroundStyle(AppTheme.grey700)
                     }
                     .padding(13)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .background(AppTheme.grey50)
-                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .clipShape(RoundedRectangle(cornerRadius: 13, style: .continuous))
                     .overlay(
-                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        RoundedRectangle(cornerRadius: 13, style: .continuous)
                             .stroke(AppTheme.grey200, lineWidth: 1)
                     )
                 }
@@ -377,9 +645,9 @@ struct ProfileView: View {
                             .foregroundStyle(AppTheme.grey700)
                             .frame(maxWidth: .infinity, minHeight: 48)
                             .background(AppTheme.grey50)
-                            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
                             .overlay(
-                                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                RoundedRectangle(cornerRadius: 14, style: .continuous)
                                     .stroke(AppTheme.grey200, lineWidth: 1)
                             )
                     }
@@ -394,12 +662,12 @@ struct ProfileView: View {
                             .frame(maxWidth: .infinity, minHeight: 48)
                             .background(
                                 LinearGradient(
-                                    colors: [AppTheme.statusError, Color(hex: 0xE11D48)],
+                                    colors: [Color(hex: 0xDC2626), Color(hex: 0x991B1B)],
                                     startPoint: .leading,
                                     endPoint: .trailing
                                 )
                             )
-                            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
                             .shadow(color: AppTheme.statusError.opacity(0.3), radius: 6, x: 0, y: 2)
                     }
                     .buttonStyle(.plain)
@@ -407,9 +675,9 @@ struct ProfileView: View {
                 .padding(18)
             }
             .background(AppTheme.paperRaised)
-            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .clipShape(RoundedRectangle(cornerRadius: 26, style: .continuous))
             .overlay(
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                RoundedRectangle(cornerRadius: 26, style: .continuous)
                     .stroke(AppTheme.gamingBorderGradient.opacity(0.5), lineWidth: 1)
             )
             .shadow(color: Color.black.opacity(0.20), radius: 40, x: 0, y: 18)

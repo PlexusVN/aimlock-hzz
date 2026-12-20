@@ -6,24 +6,19 @@ struct PatchRule: Codable, Identifiable, Hashable, Sendable {
     var relativePath: String
     var replacementFilename: String
     var replacementData: Data
-    /// Absent in older application-only packages. Preserve supplied metadata so
-    /// catalog target validation can reject unsupported container kinds.
-    var containerKind: String?
 
     init(
         id: UUID = UUID(),
         bundleID: String,
         relativePath: String,
         replacementFilename: String,
-        replacementData: Data,
-        containerKind: String? = nil
+        replacementData: Data
     ) {
         self.id = id
         self.bundleID = bundleID
         self.relativePath = relativePath
         self.replacementFilename = replacementFilename
         self.replacementData = replacementData
-        self.containerKind = containerKind
     }
 
     /// A zero-byte file is a valid replacement; the filename records that the
@@ -37,18 +32,15 @@ struct PatchDirectory: Codable, Identifiable, Hashable, Sendable {
     var id: UUID
     var bundleID: String
     var relativePath: String
-    var containerKind: String?
 
     init(
         id: UUID = UUID(),
         bundleID: String,
-        relativePath: String,
-        containerKind: String? = nil
+        relativePath: String
     ) {
         self.id = id
         self.bundleID = bundleID
         self.relativePath = relativePath
-        self.containerKind = containerKind
     }
 }
 
@@ -230,11 +222,6 @@ extension PatchPackageError: LocalizedError {
     }
 
     var errorDescription: String? {
-        switch self {
-        case .targetOccupied, .targetAppUnavailable, .restoreTargetsChanged:
-            return "Không hoàn tất được thao tác với dữ liệu ứng dụng. Vui lòng thử lại."
-        default: break
-        }
         let message = String(localized: String.LocalizationValue(localizationKey))
         if let localizationArgument {
             return String(format: message, localizationArgument)
@@ -279,7 +266,7 @@ struct PatchOperationError: LocalizedError {
         if let package = underlying as? PatchPackageError {
             switch package {
             case .targetAppUnavailable:
-                detail = "Chưa truy cập được container ứng dụng đích. Hãy cài/mở ứng dụng đích và chạy lại bước cấp quyền trong Aimlock Hzz."
+                detail = "Chưa truy cập được container ứng dụng đích. Hãy cài/mở ứng dụng đích và chạy lại bước cấp quyền trong NovaX."
             case .applyFailed:
                 detail = "Không ghi được file hoặc tạo bản sao lưu. Hãy kiểm tra quyền truy cập container và dung lượng trống."
             case .invalidPasswordOrCorruptedPackage:
@@ -300,9 +287,7 @@ struct PatchOperationError: LocalizedError {
             default: detail = "Không hoàn tất được bước này (mã \(error.code))."
             }
         }
-        let publicDetail = detail.contains("/") || detail.contains("\\")
-            ? "Không hoàn tất được thao tác. Vui lòng thử lại." : detail
-        return "\(stage.title) [\(stage.rawValue)]: \(publicDetail)"
+        return "\(stage.title) [\(stage.rawValue)]: \(detail)"
     }
 }
 

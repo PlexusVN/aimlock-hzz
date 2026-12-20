@@ -209,7 +209,7 @@ struct DNSManagerView: View {
                 
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Bảo vệ NextDNS")
-                        .font(.system(size: 15, weight: .bold, design: .default))
+                        .font(.system(size: 15, weight: .bold, design: .rounded))
                         .foregroundColor(.white)
                     Text(dnsManager.isEnabled ? "Đang bật (DoH • ID: \(dnsManager.serverConfigID))" : (dnsManager.needsManualActivation ? "Cần kích hoạt trong Cài đặt máy" : "Đang tắt (Tạm dừng bảo vệ)"))
                         .font(.system(size: 12))
@@ -246,17 +246,17 @@ struct DNSManagerView: View {
                         Image(systemName: "stop.circle.fill")
                             .font(.system(size: 17, weight: .bold))
                         Text("TẮT DNS")
-                            .font(.system(size: 16, weight: .bold, design: .default))
+                            .font(.system(size: 16, weight: .bold, design: .rounded))
                     } else if dnsManager.needsManualActivation {
                         Image(systemName: "gearshape.fill")
                             .font(.system(size: 17, weight: .bold))
                         Text("MỞ CÀI ĐẶT DNS")
-                            .font(.system(size: 16, weight: .bold, design: .default))
+                            .font(.system(size: 16, weight: .bold, design: .rounded))
                     } else {
                         Image(systemName: "power")
                             .font(.system(size: 17, weight: .bold))
                         Text("BẬT NEXTDNS")
-                            .font(.system(size: 16, weight: .bold, design: .default))
+                            .font(.system(size: 16, weight: .bold, design: .rounded))
                     }
                 }
                 .frame(maxWidth: .infinity)
@@ -279,7 +279,7 @@ struct DNSManagerView: View {
                 .foregroundColor(.white)
                 .cornerRadius(14)
                 .overlay(
-                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    RoundedRectangle(cornerRadius: 14, style: .continuous)
                         .stroke(
                             LinearGradient(
                                 colors: [Color.white.opacity(0.4), Color.clear],
@@ -309,7 +309,7 @@ struct DNSManagerView: View {
                 
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Cần tích chọn Aimlock Hzz DNS trên iPhone")
-                        .font(.system(size: 15, weight: .bold, design: .default))
+                        .font(.system(size: 15, weight: .bold, design: .rounded))
                         .foregroundColor(.white)
                     Text("Hồ sơ đã được nạp an toàn, chỉ cần 1 thao tác")
                         .font(.system(size: 11))
@@ -377,7 +377,7 @@ struct DNSManagerView: View {
         .background(Color(hex: 0xFF9500).opacity(0.12))
         .cornerRadius(14)
         .overlay(
-            RoundedRectangle(cornerRadius: 12)
+            RoundedRectangle(cornerRadius: 14)
                 .stroke(Color(hex: 0xFF9500).opacity(0.4), lineWidth: 1)
         )
     }
@@ -425,7 +425,7 @@ struct DNSManagerView: View {
                     VStack(alignment: .leading, spacing: 4) {
                         HStack(spacing: 6) {
                             Text("Ultra-Low Latency Network")
-                                .font(.system(size: 15, weight: .bold, design: .default))
+                                .font(.system(size: 15, weight: .bold, design: .rounded))
                                 .foregroundColor(.white)
                             
                             if useUltraLowLatency {
@@ -500,7 +500,7 @@ struct DNSManagerView: View {
                     
                     VStack(alignment: .leading, spacing: 3) {
                         Text("Cài đặt Hồ sơ DNS Trực tiếp (.mobileconfig)")
-                            .font(.system(size: 14, weight: .bold, design: .default))
+                            .font(.system(size: 14, weight: .bold, design: .rounded))
                             .foregroundColor(.white)
                         Text("Dành cho máy không hiện DNS hoặc bị lỗi cấp quyền. Cài đặt 1 lần hoạt động vĩnh viễn trên iOS 16, 17, 18, 26, 27+.")
                             .font(.system(size: 11.5))
@@ -532,7 +532,7 @@ struct DNSManagerView: View {
                     )
                     .foregroundColor(.white)
                     .cornerRadius(10)
-                    .shadow(color: AppTheme.gamingViolet.opacity(0.28), radius: 8, y: 3)
+                    .shadow(color: Color.black.opacity(0.28), radius: 8, y: 3)
                 }
                 .buttonStyle(PressableButtonStyle())
                 
@@ -573,7 +573,7 @@ struct DNSManagerView: View {
                     VStack(alignment: .leading, spacing: 3) {
                         HStack(spacing: 6) {
                             Text("ĐÃ XÁC THỰC BẢO VỆ")
-                                .font(.system(size: 13, weight: .heavy, design: .default))
+                                .font(.system(size: 13, weight: .heavy, design: .rounded))
                                 .foregroundColor(.white)
                             Text("VERIFIED")
                                 .font(.system(size: 9, weight: .heavy, design: .monospaced))
@@ -633,7 +633,7 @@ struct DNSManagerView: View {
                     
                     VStack(alignment: .leading, spacing: 3) {
                         Text("Đang kiểm tra kết nối DNS thực tế...")
-                            .font(.system(size: 13, weight: .bold, design: .default))
+                            .font(.system(size: 13, weight: .bold, design: .rounded))
                             .foregroundColor(.white)
                         Text("Gửi gói tin ping kiểm tra máy chủ NextDNS...")
                             .font(.system(size: 11.5))
@@ -663,7 +663,7 @@ struct DNSManagerView: View {
                     VStack(alignment: .leading, spacing: 3) {
                         HStack(spacing: 6) {
                             Text("CHƯA BẢO VỆ THỰC TẾ")
-                                .font(.system(size: 13, weight: .heavy, design: .default))
+                                .font(.system(size: 13, weight: .heavy, design: .rounded))
                                 .foregroundColor(.white)
                             Text("CHƯA KẾT NỐI")
                                 .font(.system(size: 9, weight: .heavy, design: .monospaced))
@@ -740,14 +740,14 @@ struct DNSManagerView: View {
     }
     
     private var cardBackground: some View {
-        RoundedRectangle(cornerRadius: 12, style: .continuous)
+        RoundedRectangle(cornerRadius: 18, style: .continuous)
             .fill(AppTheme.cyberSurface.opacity(0.65))
             .background(
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                RoundedRectangle(cornerRadius: 18, style: .continuous)
                     .fill(.ultraThinMaterial)
             )
             .overlay(
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                RoundedRectangle(cornerRadius: 18, style: .continuous)
                     .stroke(AppTheme.cyberBorderGradient, lineWidth: 1.2)
             )
             .shadow(color: AppTheme.cyberCyan.opacity(0.1), radius: 20, y: 8)

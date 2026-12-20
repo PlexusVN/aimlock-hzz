@@ -9,6 +9,7 @@ enum AppInfo {
     }
     static var osBuild = "24A435"
 }
+enum HotdogHelper { static let isOSSupported = false }
 enum ProcessInfo {
     static var processInfo = FixtureProcessInfo()
 }
@@ -30,7 +31,7 @@ final class FileManager {
         try Foundation.FileManager.default.contentsOfDirectory(atPath: path)
     }
 }
-func AstraSignedApplicationGroups() -> [String] { ["group.esign.readonly", "group.esign.rewritten"] }
+func NovaXSignedApplicationGroups() -> [String] { ["group.esign.readonly", "group.esign.rewritten"] }
 func worse_query_group_path(_ group: String) -> String? {
     FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: group)?.path
 }
@@ -46,9 +47,6 @@ func worse_query(_ path: String, _ group: String, _ alt: Bool, _ create: Bool) -
     return NativeFixture.result
 }
 func worse_query_release(_ handle: Int64) { NativeFixture.released.append(handle) }
-func ITechBQAcquireAccess(_ path: String, _ group: String) -> Int64 {
-    worse_query(path, group, false, false)
-}
 func worse_query_preflight(_ group: String) -> Bool {
     NativeFixture.preflightGroups.append(group)
     return NativeFixture.preflightReady && group == "group.esign.rewritten"
@@ -115,7 +113,7 @@ enum FixtureFailure: Error { case operation }
                      "readable but unwritable group remained cached after all probes failed")
         NativeFixture.preflightReady = true
         _ = try WorseQueryHelper.preparationDiagnostics()
-        NativeFixture.result = -9
+        NativeFixture.result = -4
         do {
             _ = try WorseQueryHelper.acquireAccess(for: root)
             preconditionFailure("symlink failure was swallowed")
@@ -134,21 +132,6 @@ enum FixtureFailure: Error { case operation }
         precondition(!WorseQueryHelper.isScopeSupported(for: "/var/mobile/Containers/Data/ApplicationFake/a"))
         precondition(!WorseQueryHelper.isScopeSupported(for: "/etc/passwd"))
 
-        let identifier = "00000000-0000-0000-0000-000000000002"
-        for major in [26, 27] {
-            ProcessInfo.processInfo.operatingSystemVersion = OperatingSystemVersion(majorVersion: major, minorVersion: major == 26 ? 6 : 0, patchVersion: major == 26 ? 2 : 1)
-            for family in ["/var/mobile/Containers/Data/Application", "/var/mobile/Containers/Data/InternalDaemon", "/var/mobile/Containers/Data/PluginKitPlugin"] {
-                precondition(!WorseQueryHelper.isScopeSupported(for: family), "container parent accepted")
-                precondition(!WorseQueryHelper.isScopeSupported(for: family + "/invalid-container/Documents"), "non-UUID container accepted")
-                precondition(WorseQueryHelper.isScopeSupported(for: family + "/" + identifier + "/Documents"))
-            }
-            precondition(WorseQueryHelper.isScopeSupported(for: "/var/mobile/Containers/Shared/AppGroup") == (major == 27))
-            precondition(WorseQueryHelper.isScopeSupported(for: "/var/containers/Data/System") == (major == 27))
-            precondition(WorseQueryHelper.isScopeSupported(for: "/var/containers/Data/System/" + identifier) == (major == 27))
-            precondition(WorseQueryHelper.isScopeSupported(for: "/var/containers/Shared/SystemGroup/" + identifier) == (major == 27))
-            precondition(!WorseQueryHelper.isScopeSupported(for: "/var/containers/Shared/SystemGroup"))
-        }
-        ProcessInfo.processInfo.operatingSystemVersion = OperatingSystemVersion(majorVersion: 27, minorVersion: 0, patchVersion: 1)
         let value = try WorseQueryHelper.withSandboxAccess(for: root + "/Documents/a") {
             precondition(NativeFixture.released.isEmpty)
             precondition(NativeFixture.calls.last!.0 == canonicalRoot)
@@ -173,6 +156,14 @@ enum FixtureFailure: Error { case operation }
             _ = try WorseQueryHelper.acquireAccess(for: root)
             preconditionFailure("token consumption failure was ignored")
         } catch WorseQueryError.extensionConsumptionFailed {}
+        NativeFixture.result = -9
+        do {
+            _ = try WorseQueryHelper.acquireAccess(for: root)
+            preconditionFailure("Caches cleanup/recovery failure was accepted")
+        } catch WorseQueryError.localFilesystemFailure(let detail) {
+            precondition(detail.contains("NSPOSIXErrorDomain code=13"))
+            precondition(WorseQueryError.localFilesystemFailure(detail).blocksContainerPreparation)
+        }
         precondition(NativeFixture.released == [42, 42])
         FileManager.default.groupAvailable = false
         WorseQueryHelper.invalidateActiveAppGroup()
@@ -185,9 +176,33 @@ enum FixtureFailure: Error { case operation }
         WorseQueryHelper.invalidateActiveAppGroup()
         NativeFixture.result = 43
         ProcessInfo.processInfo.operatingSystemVersion = OperatingSystemVersion(majorVersion: 26, minorVersion: 6, patchVersion: 2)
-        let handle = try WorseQueryHelper.acquireAccess(for: "/var/mobile/Containers/Shared/AppGroup/00000000-0000-0000-0000-000000000002")
+        let groupRoot = "/var/mobile/Containers/Shared/AppGroup/00000000-0000-0000-0000-000000000002"
+        let handle = try WorseQueryHelper.acquireAccess(for: groupRoot)
         precondition(NativeFixture.calls.last!.2)
         WorseQueryHelper.releaseAccess(handle: handle)
+        for (major, minor, patch) in [(26,6,2),(26,7,2),(27,0,1),(27,1,0),(27,2,0)] {
+            ProcessInfo.processInfo.operatingSystemVersion = OperatingSystemVersion(majorVersion: major, minorVersion: minor, patchVersion: patch)
+            let identifier = "00000000-0000-0000-0000-000000000003"
+            for family in ["/var/mobile/Containers/Data/Application", "/var/mobile/Containers/Data/InternalDaemon", "/var/mobile/Containers/Data/PluginKitPlugin"] {
+                precondition(!WorseQueryHelper.isScopeSupported(for: family), "container parent accepted")
+                precondition(!WorseQueryHelper.isScopeSupported(for: family + "/invalid-container/Documents"), "non-UUID container accepted")
+                precondition(WorseQueryHelper.isScopeSupported(for: family + "/" + identifier + "/Documents"))
+            }
+            precondition(WorseQueryHelper.isScopeSupported(for: groupRoot))
+            precondition(WorseQueryHelper.isScopeSupported(for: "/var/mobile/Containers/Shared/AppGroup") == (major == 27))
+            precondition(WorseQueryHelper.isScopeSupported(for: "/var/containers/Data/System") == (major == 27))
+            precondition(WorseQueryHelper.isScopeSupported(for: "/var/containers/Data/System/" + identifier) == (major == 27))
+            precondition(WorseQueryHelper.isScopeSupported(for: "/var/containers/Shared/SystemGroup/" + identifier) == (major == 27))
+            precondition(!WorseQueryHelper.isScopeSupported(for: "/var/containers/Shared/SystemGroup"))
+            if major == 26 {
+                let calls = NativeFixture.calls.count
+                for path in ["/var/containers/Data/System/" + identifier, "/var/containers/Shared/SystemGroup/" + identifier, "/var/mobile/Containers/Shared/AppGroup"] {
+                    do { _ = try WorseQueryHelper.acquireAccess(for: path); preconditionFailure("iOS 27-only scope reached native on iOS 26") }
+                    catch WorseQueryError.invalidPath {}
+                }
+                precondition(NativeFixture.calls.count == calls)
+            }
+        }
         print("[PASS] production worse_query helper: rewritten signed group, scope boundaries, root grant, flags, success/error release, daemon errors, missing group")
     }
 }

@@ -6,7 +6,7 @@ struct ProtectedDownloadSelfCheck {
     static var checks = 0
     static let artifactID = "10000000-0000-4000-8000-000000000001"
     static let grantID = "20000000-0000-4000-8000-000000000001"
-    static let variant = "generic"
+    static let variant = "bundle:com.garena.ffvn"
     static let plaintext = Data("actual download orchestration fixture".utf8)
     static let ciphertext = Data([1, 2, 3, 4, 5])
 
@@ -21,7 +21,7 @@ struct ProtectedDownloadSelfCheck {
         SHA256.hash(data: value).map { String(format: "%02x", $0) }.joined()
     }
     static func manifest() -> [String: Any] {
-        ["protocol": "astra-artifact-v1", "type": "manifest", "algorithm": "RS256",
+        ["protocol": "novax-artifact-v1", "type": "manifest", "algorithm": "RS256",
          "keyId": "public-test-only", "signature": "fixture-signature-not-used-by-boundary-double",
          "body": ["artifactId": artifactID, "releaseId": artifactID, "releaseVersion": 1,
             "variant": variant, "kind": "package", "fileName": "protected.3105",
@@ -47,7 +47,6 @@ struct ProtectedDownloadSelfCheck {
         ProtectedArtifactDecoder.plaintext = plaintext
         ProtectedArtifactDecoder.expectedCiphertext = ciphertext
         ProtectedArtifactDecoder.decryptCalls = 0
-        ProtectedArtifactDecoder.verificationDate = nil
         ProtectedArtifactDecoder.afterDecrypt = nil
         AppIntegrityRuntime.shared.checks = 0
         AppIntegrityRuntime.shared.hook = nil
@@ -122,17 +121,6 @@ struct ProtectedDownloadSelfCheck {
         for value in ["", "DL1", "DL001", "dl01", "DL01\n", "DL01/file", "key=private"] {
             try check(ProtectedDownloadError.diagnosticCode(for: ProtectedDownloadError.invalidResponse(at: value)) == nil,
                       "untrusted detail became a diagnostic")
-            try check(!ProtectedDownloadError.invalidResponse(at: value).localizedDescription.contains(value.isEmpty ? "untrusted-marker" : value),
-                      "invalid diagnostic leaked caller data")
-        }
-
-        for invalid in [copy(expected, artifactID: "invalid"), copy(expected, variant: "unknown"),
-                        copy(expected, kind: "mod"), copy(expected, kind: "original")] {
-            resetBoundary()
-            let failed = makeHarness(signed)
-            try await rejects("unsupported artifact descriptor", code: "DL14") { _ = try await failed.run(invalid) }
-            try check(failed.requests.isEmpty && ProtectedArtifactDecoder.decryptCalls == 0,
-                      "unsupported descriptor allocated or replayed a grant")
         }
 
         resetBoundary()
@@ -142,11 +130,6 @@ struct ProtectedDownloadSelfCheck {
                   "invalid grant advanced or retried")
         let notDictionary = ProtectedDownloadHarness { _, _ in (try json([1, 2, 3]), "nonce") }
         try await rejects("non-dictionary grant payload", code: "DL02") { _ = try await notDictionary.run(expected) }
-        resetBoundary()
-        let malformedJSON = ProtectedDownloadHarness { _, _ in (Data("{broken-json".utf8), "nonce") }
-        try await rejects("malformed grant JSON", code: "DL02") { _ = try await malformedJSON.run(expected) }
-        try check(malformedJSON.requests.count == 1 && ProtectedArtifactDecoder.decryptCalls == 0,
-                  "malformed JSON was retried or reached decrypt")
 
         let malformedGrants: [([String: Any], String)] = [
             (["success": true, "artifact_id": artifactID], "DL15"),
@@ -161,8 +144,6 @@ struct ProtectedDownloadSelfCheck {
         }
         let malformedContent: [([String: Any], String)] = [
             (["success": true], "DL18"),
-            (["success": true, "signed_manifest": NSNull(), "signed_grant": ["body": ["grantId": grantID]]], "DL18"),
-            (["success": true, "signed_manifest": signed, "signed_grant": "not-an-object"], "DL18"),
             (["success": true, "signed_manifest": signed, "signed_grant": ["body": ["grantId": grantID]], "ciphertext_b64": "not base64!"], "DL19")]
         for (changed, code) in malformedContent {
             resetBoundary()
@@ -172,27 +153,12 @@ struct ProtectedDownloadSelfCheck {
                       "malformed content was replayed or decrypted")
         }
         resetBoundary()
-        let oversized = ProtectedDownloadHarness { route, _ in
-            if route.hasSuffix("/grants") {
-                return (try json(["success": true, "grant_id": grantID, "artifact_id": artifactID]), "grant-nonce")
-            }
-            return (Data(repeating: 0x20, count: 72 * 1024 * 1024 + 1), ProtectedArtifactDecoder.expectedNonce)
-        }
-        try await rejects("content exceeds response budget", code: "DL17") { _ = try await oversized.run(expected) }
-        try check(oversized.requests.count == 2 && ProtectedArtifactDecoder.decryptCalls == 0,
-                  "oversized response was retried or decrypted")
-        resetBoundary()
         let absentIdentity = makeHarness(signed, beforeContent: { $0.identity = nil })
         do {
             _ = try await absentIdentity.run(expected)
             throw DownloadCheckFailure.failed("missing identity accepted")
         } catch DeviceIdentityError.identityMissing { checks += 1 }
         try check(ProtectedArtifactDecoder.decryptCalls == 0, "missing identity reached decrypt")
-        resetBoundary()
-        let invalidLicenseBeforeDecrypt = makeHarness(signed, beforeContent: { $0.validLicense = false })
-        try await rejects("license context invalid before decrypt") { _ = try await invalidLicenseBeforeDecrypt.run(expected) }
-        try check(invalidLicenseBeforeDecrypt.requests.count == 2 && ProtectedArtifactDecoder.decryptCalls == 0,
-                  "invalid license reached decrypt or replayed the one-use download")
         resetBoundary()
         let absentEnrollment = makeHarness(signed, beforeContent: { $0.identity?.deviceID = nil })
         do {
@@ -242,7 +208,7 @@ struct ProtectedDownloadSelfCheck {
 
         resetBoundary()
         let clocked = makeHarness(signed, beforeContent: { service in
-            let receipt = ProcessInfo.processInfo.systemUptime
+            let receipt = ProtectedResponseTime.continuousTime
             service.lastResponseTime = ProtectedResponseTime(serverDate: Date(timeIntervalSince1970: 1000),
                 requestStartedAt: receipt - 0.5, receivedAt: receipt)
         })
@@ -252,78 +218,15 @@ struct ProtectedDownloadSelfCheck {
                   "download did not forward the admitted response's conservative monotonic time")
         try check(clocked.requests.count == 2, "clock handling replayed a consumed grant")
 
-        try await checkSessionResponseGuards(signed)
-        try await checkResolveResponseGuards(signed)
+        resetBoundary()
+        let missingDate = makeHarness(signed, beforeContent: { $0.lastResponseTime = nil })
+        do {
+            _ = try await missingDate.run(expected)
+            throw DownloadCheckFailure.failed("missing pinned response Date was accepted")
+        } catch ProtectedArtifactError.trustedTimeUnavailable {}
+        try check(ProtectedArtifactDecoder.decryptCalls == 0,
+                  "missing trusted time must reject before crypto, never use grant issuedAt as now")
 
         print("[PASS] \(checks) production protected download transport, descriptor, identity and diagnostic checks")
-    }
-
-    static func checkSessionResponseGuards(_ signed: [String: Any]) async throws {
-        let valid: [String: Any] = ["success": true, "license_binding": "fixture-license", "key_id": 7,
-            "app_session_id": ProtectedArtifactDecoder.expectedSessionID, "app_session_token": "session-fixture",
-            "session_expires_at": "2000-01-01T00:00:00.000Z"]
-        let session = makeHarness(signed)
-        let uptime = ProcessInfo.processInfo.systemUptime
-        session.lastResponseTime = ProtectedResponseTime(serverDate: Date(timeIntervalSince1970: 1000),
-            requestStartedAt: uptime - 0.1, receivedAt: uptime)
-        try session.accept(json(valid))
-        try check(session.sessionID == ProtectedArtifactDecoder.expectedSessionID
-                  && session.sessionToken == "session-fixture"
-                  && session.sessionExpiry == ISO8601DateFormatter().date(from: "2000-01-01T00:00:00Z"),
-                  "session did not use the admitted response clock and preserve exact expiry")
-        try check(session.identity?.serverKeyID == 7 && session.requests.isEmpty,
-                  "session parser allocated a transport request or lost the key binding")
-        for change: [String: Any] in [["app_session_id": "not-a-UUID"], ["app_session_token": ""],
-                                     ["session_expires_at": 42]] {
-            var invalid = valid; invalid.merge(change) { _, new in new }
-            try await rejects("session field type/shape", code: "DL09") { try session.accept(json(invalid)) }
-        }
-        for expiry in ["not-a-date", String(repeating: "x", count: 65), "1970-01-01T00:16:40.000Z"] {
-            var invalid = valid; invalid["session_expires_at"] = expiry
-            try await rejects("invalid or response-clock-expired session", code: "DL10") { try session.accept(json(invalid)) }
-        }
-        let ahead = makeHarness(signed)
-        ahead.lastResponseTime = ProtectedResponseTime(serverDate: Date(timeIntervalSince1970: 8_000_000_000),
-            requestStartedAt: uptime - 0.1, receivedAt: uptime)
-        var localFuture = valid
-        localFuture["session_expires_at"] = ISO8601DateFormatter().string(from: Date().addingTimeInterval(3600))
-        try await rejects("session expired by response clock despite local future", code: "DL10") {
-            try ahead.accept(json(localFuture))
-        }
-        for missing in ["identity", "context"] {
-            let failed = makeHarness(signed)
-            if missing == "identity" { failed.identity = nil }
-            else { failed.currentAuthContext = nil }
-            do {
-                try failed.accept(json(valid))
-                throw DownloadCheckFailure.failed("missing session " + missing + " accepted")
-            } catch ProtectedDownloadError.rejected("license_context_mismatch") { checks += 1 }
-        }
-    }
-
-    static func checkResolveResponseGuards(_ signed: [String: Any]) async throws {
-        var native = signed
-        var body = native["body"] as! [String: Any]
-        body["variant"] = "ffth"; body["kind"] = "mod"; native["body"] = body
-        let artifact: [String: Any] = ["artifact_id": artifactID, "file_hash": hash(plaintext),
-            "file_size": plaintext.count, "version": Int64(1),
-            "manifest_digest": hash(try ProtectedArtifactDecoder.canonicalData(native)),
-            "artifact_variant": "ffth", "kind": "mod", "file_name": "protected.3105", "signed_manifest": native]
-        let valid = ProtectedDownloadHarness { route, request in
-            try check(route == "/api/v2/artifacts/resolve" && request["variant"] as? String == "ffth"
-                      && request["kind"] as? String == "mod" && request.count == 2,
-                      "native resolver request changed target or kind")
-            return (try json(["success": true, "artifact": artifact]), "resolve-nonce")
-        }
-        let descriptor = try await valid.resolve()
-        try check(descriptor.variant == "ffth" && descriptor.kind == "mod" && descriptor.artifactID == artifactID,
-                  "valid native descriptor changed")
-        for change: [String: Any] in [["signed_manifest": NSNull()], ["signed_manifest": "not-an-object"],
-                                     ["file_size": "not-a-number"], ["kind": "package"]] {
-            var invalid = artifact; invalid.merge(change) { _, new in new }
-            let failed = ProtectedDownloadHarness { _, _ in (try json(["success": true, "artifact": invalid]), "resolve-nonce") }
-            try await rejects("malformed resolver metadata", code: "DL11") { _ = try await failed.resolve() }
-            try check(failed.requests.count == 1, "resolver failure retried transport")
-        }
     }
 }

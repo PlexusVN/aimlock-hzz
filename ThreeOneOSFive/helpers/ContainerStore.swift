@@ -54,9 +54,25 @@ enum ContainerIdentityEvidenceResolver {
         if let xattr {
             var bytes = xattr
             if bytes.last == 0 { bytes.removeLast() }
-            if !bytes.isEmpty, bytes.count <= 255, !bytes.contains(0),
+            if !bytes.isEmpty, bytes.count <= 4096, !bytes.contains(0),
                let value = String(data: bytes, encoding: .utf8) {
-                attributeID = canonical(value, source: "xattr")
+                if bytes.count <= 255, let direct = canonical(value, source: "xattr") {
+                    attributeID = direct
+                } else {
+                    // iOS 27.2+ com.apple.containermanager.identity uses "identifier: <bundleID>" lines.
+                    var foundIdentityLine = false
+                    for rawLine in value.split(whereSeparator: \.isNewline) {
+                        let line = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
+                        guard line.hasPrefix("identifier:") else { continue }
+                        foundIdentityLine = true
+                        let ident = line.dropFirst("identifier:".count).trimmingCharacters(in: .whitespaces)
+                        attributeID = canonical(ident, source: "xattr_identity")
+                        break
+                    }
+                    if !foundIdentityLine && !diagnostics.contains(where: { $0.hasPrefix("xattr=invalid") }) {
+                        diagnostics.append("xattr=invalid_encoding_or_length")
+                    }
+                }
             } else { diagnostics.append("xattr=invalid_encoding_or_length") }
         } else { diagnostics.append("xattr=unavailable") }
         var metadataID: String?
@@ -115,14 +131,14 @@ enum ContainerStore {
             return nil
         }
 
-        // Prepared worse_query routes use only roots verified by the explicit preparation
-        // gate. Never enter LS/MCM class-2/bad_query before the scan UI exists.
-        if ExploitSupportPolicy.currentRequiresWorseQueryPreparation {
+        // All worse_query / hotd0g lookup/grant/read work belongs to the worker
+        // preparation gate. Rendering a view must not perform a native path lookup.
+        if ExploitSupportPolicy.currentRequiresDirectPreparation {
             return IOS27ContainerSession.path(for: bundleID)
         }
         guard ExploitSupportPolicy.currentAccessProvider == .legacy3105 else { return nil }
 
-        let cacheKey = "astra.resolved_container.\(bundleID)"
+        let cacheKey = "novax.resolved_container.\(bundleID)"
 
         // MHA-C2 retains a lease in this process. A persisted UUID is only a
         // path hint: metadata can remain visible after the old process lease
@@ -191,7 +207,7 @@ enum ContainerStore {
     /// query or filesystem setup into the same "app unavailable" message.
     static func resolveAppContainerForPatch(bundleID: String) throws -> String {
         _ = try PatchPathValidator.canonicalBundleIdentifier(bundleID)
-        if ExploitSupportPolicy.currentRequiresWorseQueryPreparation {
+        if ExploitSupportPolicy.currentRequiresDirectPreparation {
             guard let path = IOS27ContainerSession.path(for: bundleID) else {
                 throw WorseQueryError.preparationRequired
             }
@@ -211,112 +227,6 @@ enum ContainerStore {
     }
 
     private static var worseQueryResume: [String: (next: UInt64, maximum: UInt64)] = [:]
-    // Memory-only directory hints, never bundle-ID mappings or retained grants.
-    // Both readers and writers already own discoveryLock.
-    private static var worseQueryGeneralCandidates: [String] = []
-
-    /// Establish general read access without requiring a particular installed
-    /// app or readable bundle identifier. Scan the complete existing estimated
-    /// application-container inode window; this is not a claim to enumerate
-    /// every file or grant access outside worse_query's supported scope.
-    static func prepareWorseQueryFilesystemAccess(forceScan: Bool = false,
-        ownContainerPath: String? = nil) throws {
-        guard discoveryLock.try() else { throw WorseQueryError.discoveryInProgress }
-        defer { discoveryLock.unlock() }
-        worseQueryGeneralCandidates = []
-        let candidates = try ContainerScanProgress.shared.track(bundleID: "Quét thư mục có thể truy cập",
-            successMessage: "Đã quét phạm vi thư mục có thể truy cập. Có thể vào ứng dụng; thư mục đích được xác minh khi dùng chức năng.") { sessionID in
-            guard WorseQueryHelper.isOSSupported else { throw WorseQueryError.unsupportedOS(AppInfo.osBuild) }
-            ContainerScanProgress.shared.checkpoint(sessionID, message: "Kiểm tra App Group của bản ký hiện tại…")
-            WorseQueryHelper.invalidateActiveAppGroup()
-            ContainerScanProgress.shared.checkpoint(sessionID, message: WorseQueryHelper.preparationContext)
-            guard WorseQueryHelper.isAppGroupConfigured else { throw WorseQueryError.appGroupUnavailable }
-            ContainerScanProgress.shared.checkpoint(sessionID, message: try WorseQueryHelper.preparationDiagnostics())
-            let maximum = try WorseQueryHelper.currentFilesystemMaxInode()
-            guard maximum > 0 else { throw WorseQueryError.preparationRequired }
-            let chunkSize: UInt64 = 50_000
-            var first: UInt64 = 1
-            var seen = Set<String>()
-            var candidates = 0, grants = 0, readable = 0
-            var lastGrantError: Error?
-            ContainerScanProgress.shared.report(sessionID, scanned: 0, total: maximum,
-                candidates: 0, grants: 0, readable: 0, identified: 0, matched: 0,
-                message: "Quét toàn bộ cửa sổ inode ước lượng 1…\(maximum) của vùng container. Không cần cài game hoặc đọc được định danh game để vào ứng dụng.")
-            while first <= maximum {
-                try ContainerScanProgress.shared.checkCancellation(sessionID)
-                let last = first + min(chunkSize - 1, maximum - first)
-                let paths = try WorseQueryHelper.enumeratePaths(in: appDataRoot, from: first, through: last)
-                for path in paths {
-                    try ContainerScanProgress.shared.checkCancellation(sessionID)
-                    let clean = ContainerDiscoveryMerger.canonicalPath(path)
-                    guard isApplicationContainerPath(clean), seen.insert(clean).inserted else { continue }
-                    candidates += 1
-                    ContainerScanProgress.shared.checkpoint(sessionID,
-                        message: "Kiểm tra quyền đọc thư mục \(clean)", candidates: candidates, grants: grants)
-                    let handle: Int64
-                    do { handle = try WorseQueryHelper.acquireAccess(for: clean) }
-                    catch {
-                        lastGrantError = error
-                        if (error as? WorseQueryError)?.blocksContainerPreparation == true { throw error }
-                        ContainerScanProgress.shared.checkpoint(sessionID,
-                            message: "Thư mục chưa cấp quyền: \(error.localizedDescription)")
-                        continue
-                    }
-                    defer { WorseQueryHelper.releaseAccess(handle: handle) }
-                    grants += 1
-                    do {
-                        _ = try FileManager.default.contentsOfDirectory(atPath: clean)
-                        readable += 1
-                    } catch {
-                        ContainerScanProgress.shared.checkpoint(sessionID,
-                            message: "Chưa đọc được thư mục: \(error.localizedDescription)")
-                    }
-                }
-                ContainerScanProgress.shared.report(sessionID, scanned: last, total: maximum,
-                    candidates: candidates, grants: grants, readable: readable, identified: 0, matched: 0,
-                    message: "Đã quét \(last)/\(maximum) inode trong cửa sổ ước lượng; \(candidates) thư mục, \(grants) handle, \(readable) đọc được. Không lọc theo game.")
-                if last == maximum { break }
-                first = last + 1
-            }
-            if readable == 0 {
-                // Anonymous enumeration is not exhaustive. Prove the same
-                // scoped read capability against this app's known container,
-                // without requiring any installed game or trusting a URL alone.
-                try ContainerScanProgress.shared.checkCancellation(sessionID)
-                let ownRoot = ContainerDiscoveryMerger.canonicalPath(ownContainerPath ?? NSHomeDirectory())
-                if isApplicationContainerPath(ownRoot) {
-                    candidates += 1
-                    do {
-                        let handle = try WorseQueryHelper.acquireAccess(for: ownRoot)
-                        defer { WorseQueryHelper.releaseAccess(handle: handle) }
-                        grants += 1
-                        try ContainerScanProgress.shared.checkCancellation(sessionID)
-                        _ = try FileManager.default.contentsOfDirectory(atPath: ownRoot)
-                        readable += 1
-                        seen.insert(ownRoot)
-                        ContainerScanProgress.shared.checkpoint(sessionID,
-                            message: "Đã xác minh quyền đọc thư mục ứng dụng hiện tại; không cần tìm game.",
-                            candidates: candidates, grants: grants, readable: readable)
-                    } catch is CancellationError { throw CancellationError() }
-                    catch {
-                        if (error as? WorseQueryError)?.blocksContainerPreparation == true { throw error }
-                        lastGrantError = error
-                        ContainerScanProgress.shared.checkpoint(sessionID,
-                            message: "Chưa xác minh được quyền đọc thư mục ứng dụng hiện tại.",
-                            candidates: candidates, grants: grants, readable: readable)
-                    }
-                }
-            }
-            guard readable > 0 else {
-                if grants == 0, let lastGrantError { throw lastGrantError }
-                throw WorseQueryError.preparationRequired
-            }
-            try ContainerScanProgress.shared.checkCancellation(sessionID)
-            return Array(seen.sorted().prefix(10_000))
-        }
-        try Task.checkCancellation()
-        worseQueryGeneralCandidates = candidates
-    }
 
     static func prepareIOS27Access(bundleIDs: [String], forceScan: Bool = false) throws -> [String: String] {
         let targets = Set(try bundleIDs.map { try PatchPathValidator.canonicalBundleIdentifier($0) })
@@ -325,212 +235,257 @@ enum ContainerStore {
         defer { discoveryLock.unlock() }
         return try ContainerScanProgress.shared.track(bundleID: targets.sorted().joined(separator: ", "),
             successMessage: "Đã xác minh thư mục ứng dụng có thể đọc. Quyền ghi được kiểm tra khi thực hiện thao tác.") { sessionID in
-            guard WorseQueryHelper.isOSSupported else { throw WorseQueryError.unsupportedOS(AppInfo.osBuild) }
-            ContainerScanProgress.shared.checkpoint(sessionID, message: "Kiểm tra App Group của bản ký hiện tại…")
-            WorseQueryHelper.invalidateActiveAppGroup()
-            ContainerScanProgress.shared.checkpoint(sessionID, message: WorseQueryHelper.preparationContext)
-            guard WorseQueryHelper.isAppGroupConfigured else { throw WorseQueryError.appGroupUnavailable }
-            ContainerScanProgress.shared.checkpoint(sessionID, message: try WorseQueryHelper.preparationDiagnostics())
-            var found: [String: String] = [:]
-            var systemBoundTargets = Set<String>()
-            var conflictingTargets = Set<String>()
-            var seen = Set<String>()
-            var inspectedEvidence = Set<String>()
-            var candidates = 0, grants = 0, readable = 0, identified = 0
-            var lastGrantError: Error?
-
-            func inspect(_ path: String, boundBundleID: String? = nil, source: String = "scan") throws {
-                try ContainerScanProgress.shared.checkCancellation(sessionID)
-                let clean = ContainerDiscoveryMerger.canonicalPath(path)
-                guard isApplicationContainerPath(clean),
-                      inspectedEvidence.insert(clean + "\0" + (boundBundleID ?? "")).inserted else { return }
-                if seen.insert(clean).inserted { candidates += 1 }
-                ContainerScanProgress.shared.checkpoint(sessionID, message: "worse_query: yêu cầu handle cho \(clean)", candidates: candidates, grants: grants)
-                let handle: Int64
-                do { handle = try WorseQueryHelper.acquireAccess(for: clean) }
-                catch {
-                    lastGrantError = error
-                    ContainerScanProgress.shared.checkpoint(sessionID, message: WorseQueryHelper.nativeDiagnostics)
-                    throw error
+            func runDiscovery(useHotdog: Bool) throws -> [String: String] {
+                if useHotdog {
+                    ContainerScanProgress.shared.checkpoint(sessionID, message: "Sử dụng hotd0g (không cần App Group)…")
+                    if let problem = HotdogHelper.identityProblem, !problem.isEmpty {
+                        throw HotdogError.tokenDenied(problem)
+                    }
+                    if HotdogHelper.serviceRefused {
+                        throw HotdogError.serviceUnavailable("Dịch vụ Siri Shortcuts (siriactionsd) đang từ chối kết nối (EPERM). Hãy khởi động lại iPhone rồi mở lại NovaX.")
+                    }
+                } else {
+                    guard WorseQueryHelper.isOSSupported else { throw WorseQueryError.unsupportedOS(AppInfo.osBuild) }
+                    ContainerScanProgress.shared.checkpoint(sessionID, message: "Kiểm tra App Group của bản ký hiện tại…")
+                    WorseQueryHelper.invalidateActiveAppGroup()
+                    ContainerScanProgress.shared.checkpoint(sessionID, message: WorseQueryHelper.preparationContext)
+                    guard WorseQueryHelper.isAppGroupConfigured else { throw WorseQueryError.appGroupUnavailable }
+                    ContainerScanProgress.shared.checkpoint(sessionID, message: try WorseQueryHelper.preparationDiagnostics())
                 }
-                defer { WorseQueryHelper.releaseAccess(handle: handle) }
-                grants += 1
-                let evidence = readWorseQueryIdentity(clean)
-                if evidence.readable { readable += 1 }
-                if evidence.identifier != nil { identified += 1 }
-                let detail = evidence.diagnostics.joined(separator: "; ")
-                ContainerScanProgress.shared.checkpoint(sessionID,
-                    message: "IDENTITY path=\(clean) \(detail)", candidates: candidates, grants: grants,
-                    readable: readable, identified: identified, matched: found.count)
-                guard evidence.readable else { return }
-                let identifier: String
-                if let boundBundleID {
-                    // A path returned by an exact Bundle-ID system lookup has
-                    // different evidence from an anonymous inode candidate.
-                    // Missing xattr/metadata must not discard that binding, but
-                    // a conflicting valid identity always rejects the path.
-                    guard targets.contains(boundBundleID),
-                          !evidence.diagnostics.contains("identity=conflict"),
-                          evidence.identifier == nil || evidence.identifier == boundBundleID else {
+                var found: [String: String] = [:]
+                var conflictingTargets = Set<String>()
+                var seen = Set<String>()
+                var inspectedEvidence = Set<String>()
+                var candidates = 0, grants = 0, readable = 0, identified = 0
+                var lastGrantError: Error?
+
+                func inspect(_ path: String, boundBundleID: String? = nil, source: String = "scan") throws {
+                    try ContainerScanProgress.shared.checkCancellation(sessionID)
+                    let clean = ContainerDiscoveryMerger.canonicalPath(path)
+                    guard isApplicationContainerPath(clean),
+                          inspectedEvidence.insert(clean + "\0" + (boundBundleID ?? "")).inserted else { return }
+                    if seen.insert(clean).inserted { candidates += 1 }
+                    ContainerScanProgress.shared.checkpoint(sessionID, message: "\(useHotdog ? "hotd0g" : "worse_query"): yêu cầu handle cho \(clean)", candidates: candidates, grants: grants)
+                    let handle: Int64
+                    do { handle = useHotdog ? try HotdogHelper.acquireAccess(for: clean) : try WorseQueryHelper.acquireAccess(for: clean) }
+                    catch {
+                        lastGrantError = error
+                        if !useHotdog { ContainerScanProgress.shared.checkpoint(sessionID, message: WorseQueryHelper.nativeDiagnostics) }
+                        throw error
+                    }
+                    defer { if useHotdog { HotdogHelper.releaseAccess(handle: handle) } else { WorseQueryHelper.releaseAccess(handle: handle) } }
+                    grants += 1
+                    let evidence = readWorseQueryIdentity(clean)
+                    if evidence.readable { readable += 1 }
+                    if evidence.identifier != nil { identified += 1 }
+                    let detail = evidence.diagnostics.joined(separator: "; ")
+                    ContainerScanProgress.shared.checkpoint(sessionID,
+                        message: "IDENTITY path=\(clean) \(detail)", candidates: candidates, grants: grants,
+                        readable: readable, identified: identified, matched: found.count)
+                    guard evidence.readable else { return }
+                    let identifier: String
+                    if let boundBundleID {
+                        // A path returned by an exact Bundle-ID system lookup has
+                        // different evidence from an anonymous inode candidate.
+                        // Missing xattr/metadata must not discard that binding, but
+                        // a conflicting valid identity always rejects the path.
+                        guard targets.contains(boundBundleID),
+                              !evidence.diagnostics.contains("identity=conflict"),
+                              evidence.identifier == nil || evidence.identifier == boundBundleID else {
+                            ContainerScanProgress.shared.checkpoint(sessionID,
+                                message: "IDENTITY lookup conflict source=\(source); đã từ chối kết quả.")
+                            return
+                        }
+                        identifier = boundBundleID
+                        if evidence.identifier == nil { identified += 1 }
                         ContainerScanProgress.shared.checkpoint(sessionID,
-                            message: "IDENTITY lookup conflict source=\(source); đã từ chối kết quả.")
+                            message: "IDENTITY source=\(source) binding=\(identifier) grant=ok directory_read=ok")
+                    } else {
+                        guard let observed = evidence.identifier else { return }
+                        identifier = observed
+                    }
+                    guard targets.contains(identifier) else { return }
+                    guard !conflictingTargets.contains(identifier) else { return }
+                    if let other = found.first(where: { $0.key != identifier && $0.value == clean })?.key {
+                        found.removeValue(forKey: other)
+                        conflictingTargets.formUnion([other, identifier])
+                        for target in [other, identifier] {
+                            UserDefaults.standard.removeObject(forKey: "novax.resolved_container.\(target)")
+                        }
+                        ContainerScanProgress.shared.checkpoint(sessionID,
+                            message: "IDENTITY conflict: một UUID được gán cho nhiều Bundle ID; không chọn thư mục để ghi.")
                         return
                     }
-                    identifier = boundBundleID
-                    if evidence.identifier == nil { identified += 1 }
-                    ContainerScanProgress.shared.checkpoint(sessionID,
-                        message: "IDENTITY source=\(source) binding=\(identifier) grant=ok directory_read=ok")
-                } else {
-                    guard let observed = evidence.identifier else { return }
-                    identifier = observed
-                }
-                guard targets.contains(identifier) else { return }
-                guard !conflictingTargets.contains(identifier) else { return }
-                // A fresh exact system lookup outranks residual anonymous
-                // metadata/cache hints. The transaction revalidates that binding
-                // under its own grant; an old UUID must not replace it here.
-                if boundBundleID == nil, systemBoundTargets.contains(identifier) { return }
-                if let other = found.first(where: { $0.key != identifier && $0.value == clean })?.key {
-                    if boundBundleID == nil, systemBoundTargets.contains(other) {
+                    if let previous = found[identifier], previous != clean {
                         found.removeValue(forKey: identifier)
                         conflictingTargets.insert(identifier)
-                        UserDefaults.standard.removeObject(forKey: "astra.resolved_container.\(identifier)")
+                        UserDefaults.standard.removeObject(forKey: "novax.resolved_container.\(identifier)")
+                        ContainerScanProgress.shared.checkpoint(sessionID,
+                            message: "IDENTITY conflict: nhiều UUID cùng định danh \(identifier); không chọn thư mục để ghi.", matched: found.count)
                         return
                     }
-                    found.removeValue(forKey: other)
-                    systemBoundTargets.remove(other)
-                    conflictingTargets.formUnion([other, identifier])
-                    for target in [other, identifier] {
-                        UserDefaults.standard.removeObject(forKey: "astra.resolved_container.\(target)")
-                    }
-                    ContainerScanProgress.shared.checkpoint(sessionID,
-                        message: "IDENTITY conflict: một UUID được gán cho nhiều Bundle ID; không chọn thư mục để ghi.")
-                    return
+                    found[identifier] = clean
+                    UserDefaults.standard.set(clean, forKey: "novax.resolved_container.\(identifier)")
+                    ContainerScanProgress.shared.checkpoint(sessionID, message: "Đã đọc và xác minh \(identifier).", matched: found.count)
                 }
-                if let previous = found[identifier], previous != clean {
-                    found.removeValue(forKey: identifier)
-                    conflictingTargets.insert(identifier)
-                    UserDefaults.standard.removeObject(forKey: "astra.resolved_container.\(identifier)")
-                    ContainerScanProgress.shared.checkpoint(sessionID,
-                        message: "IDENTITY conflict: nhiều UUID cùng định danh \(identifier); không chọn thư mục để ghi.", matched: found.count)
-                    return
-                }
-                found[identifier] = clean
-                if boundBundleID != nil { systemBoundTargets.insert(identifier) }
-                UserDefaults.standard.set(clean, forKey: "astra.resolved_container.\(identifier)")
-                ContainerScanProgress.shared.checkpoint(sessionID, message: "Đã đọc và xác minh \(identifier).", matched: found.count)
-            }
 
-            // IPA 3105 2.2 resolves known identifiers before its anonymous scan.
-            // This path never calls MCMActivateContainerPath or bad_query.
-            for bundleID in targets.sorted() {
-                try ContainerScanProgress.shared.checkCancellation(sessionID)
-                ContainerScanProgress.shared.checkpoint(sessionID,
-                    message: "Tra đường dẫn theo Bundle ID \(bundleID) bằng MCM (chưa cấp quyền).")
-                var lookupError: NSString?
-                if let path = MCMContainerPathForWorseQuery(2, bundleID, false, &lookupError) {
-                    try ContainerScanProgress.shared.checkCancellation(sessionID)
-                    do { try inspect(path, boundBundleID: bundleID, source: "mcm_bundle_id") }
-                    catch is CancellationError { throw CancellationError() }
-                    catch {
-                        if (error as? WorseQueryError)?.blocksContainerPreparation == true { throw error }
-                        ContainerScanProgress.shared.checkpoint(sessionID, message: "MCM: chưa cấp được quyền worse_query.")
+                func blocksPreparationImmediately(_ error: Error) -> Bool {
+                    if let wqError = error as? WorseQueryError {
+                        if wqError.blocksContainerPreparation { return true }
+                        if !useHotdog && HotdogHelper.isOSSupported {
+                            switch wqError {
+                            case .queryRejected, .kernelRefusedExtension, .extensionConsumptionFailed:
+                                return true
+                            default:
+                                break
+                            }
+                        }
                     }
+                    if let hotdogError = error as? HotdogError {
+                        switch hotdogError {
+                        case .carrierRequired, .serviceUnavailable:
+                            return true
+                        default:
+                            return false
+                        }
+                    }
+                    return false
                 }
-                if found[bundleID] == nil {
-                    try ContainerScanProgress.shared.checkCancellation(sessionID)
-                    if let path = containerPathForBundleID(bundleID) {
-                        try ContainerScanProgress.shared.checkCancellation(sessionID)
-                        do { try inspect(path, boundBundleID: bundleID, source: "launch_services_bundle_id") }
+
+                // A remembered UUID is only a candidate: re-read its identity with a
+                // fresh grant. A stale UUID cannot remain published after a failed check.
+                for bundleID in targets.sorted() {
+                    if let cached = UserDefaults.standard.string(forKey: "novax.resolved_container.\(bundleID)") {
+                        do { try inspect(cached) }
                         catch is CancellationError { throw CancellationError() }
                         catch {
-                            if (error as? WorseQueryError)?.blocksContainerPreparation == true { throw error }
-                            ContainerScanProgress.shared.checkpoint(sessionID, message: "LaunchServices: chưa cấp được quyền worse_query.")
+                            if blocksPreparationImmediately(error) { throw error }
+                            ContainerScanProgress.shared.checkpoint(sessionID, message: "Cache không dùng được: \(error.localizedDescription)")
+                        }
+                        if found[bundleID] == nil { UserDefaults.standard.removeObject(forKey: "novax.resolved_container.\(bundleID)") }
+                    }
+                }
+                ContainerScanProgress.shared.report(sessionID, scanned: 0, total: 0, candidates: candidates, grants: grants,
+                    readable: readable, identified: identified, matched: found.count,
+                    message: "Cache: \(found.count)/\(targets.count) ứng dụng đã được đọc và xác minh.")
+                if found.count == targets.count || (!forceScan && !found.isEmpty) { return found }
+
+                // IPA 3105 2.2 resolves known identifiers before its anonymous scan.
+                // This path never calls MCMActivateContainerPath or bad_query.
+                for bundleID in targets.sorted() where found[bundleID] == nil {
+                    try ContainerScanProgress.shared.checkCancellation(sessionID)
+                    ContainerScanProgress.shared.checkpoint(sessionID,
+                        message: "Tra đường dẫn theo Bundle ID \(bundleID) bằng MCM (chưa cấp quyền).")
+                    var lookupError: NSString?
+                    if let path = MCMContainerPathForWorseQuery(2, bundleID, false, &lookupError) {
+                        try ContainerScanProgress.shared.checkCancellation(sessionID)
+                        do { try inspect(path, boundBundleID: bundleID, source: "mcm_bundle_id") }
+                        catch is CancellationError { throw CancellationError() }
+                        catch {
+                            if blocksPreparationImmediately(error) { throw error }
+                            ContainerScanProgress.shared.checkpoint(sessionID, message: "\(useHotdog ? "hotd0g" : "MCM"): chưa cấp được quyền truy cập.")
+                        }
+                    }
+                    if found[bundleID] == nil {
+                        try ContainerScanProgress.shared.checkCancellation(sessionID)
+                        if let path = containerPathForBundleID(bundleID) {
+                            try ContainerScanProgress.shared.checkCancellation(sessionID)
+                            do { try inspect(path, boundBundleID: bundleID, source: "launch_services_bundle_id") }
+                            catch is CancellationError { throw CancellationError() }
+                            catch {
+                                if blocksPreparationImmediately(error) { throw error }
+                                ContainerScanProgress.shared.checkpoint(sessionID, message: "\(useHotdog ? "hotd0g" : "LaunchServices"): chưa cấp được quyền truy cập.")
+                            }
                         }
                     }
                 }
-            }
-            // All exact results are checked as a set before returning, so
-            // two identifiers cannot claim one root. Anonymous residual UUIDs
-            // are irrelevant once every requested target has a current binding.
-            if found.count == targets.count { return found }
-
-            // A remembered UUID is only a candidate: re-read its identity with a
-            // fresh grant. A stale UUID cannot remain published after a failed check.
-            for bundleID in targets.sorted() where !systemBoundTargets.contains(bundleID) {
-                if let cached = UserDefaults.standard.string(forKey: "astra.resolved_container.\(bundleID)") {
-                    do { try inspect(cached) }
-                    catch is CancellationError { throw CancellationError() }
-                    catch {
-                        if (error as? WorseQueryError)?.blocksContainerPreparation == true { throw error }
-                        ContainerScanProgress.shared.checkpoint(sessionID, message: "Cache không dùng được: \(error.localizedDescription)")
-                    }
-                    if found[bundleID] == nil { UserDefaults.standard.removeObject(forKey: "astra.resolved_container.\(bundleID)") }
-                }
-            }
-            // The general scan already enumerated these UUID candidates. Do
-            // not walk the inode window again for the first real operation.
-            // Reacquire each grant and read identity now; a hint is not access
-            // or proof of its target. Current system-bound targets retain priority.
-            if !forceScan {
-                for candidate in worseQueryGeneralCandidates {
-                    do { try inspect(candidate) }
-                    catch is CancellationError { throw CancellationError() }
-                    catch {
-                        if (error as? WorseQueryError)?.blocksContainerPreparation == true { throw error }
-                        ContainerScanProgress.shared.checkpoint(sessionID,
-                            message: "Gợi ý thư mục cũ chưa dùng được: \(error.localizedDescription)")
-                    }
-                }
-            }
-            ContainerScanProgress.shared.report(sessionID, scanned: 0, total: 0, candidates: candidates, grants: grants,
-                readable: readable, identified: identified, matched: found.count,
-                message: "Cache: \(found.count)/\(targets.count) ứng dụng đã được đọc và xác minh.")
-            if found.count == targets.count || (!forceScan && !found.isEmpty) { return found }
-
-            let group = WorseQueryHelper.resolveActiveAppGroup() ?? ""
-            let resumeKey = AppInfo.osBuild + "|" + group + "|" + targets.sorted().joined(separator: ",")
-            if forceScan { worseQueryResume.removeValue(forKey: resumeKey) }
-            let prior = worseQueryResume[resumeKey]
-            let maximum = try prior?.maximum ?? WorseQueryHelper.currentFilesystemMaxInode()
-            let chunkSize: UInt64 = 50_000
-            var first: UInt64 = prior?.next ?? 1
-            var exhaustedWindow = false
-            ContainerScanProgress.shared.report(sessionID, scanned: first - 1, total: maximum, candidates: candidates, grants: grants,
-                readable: readable, identified: identified, matched: found.count,
-                message: "Dò phạm vi ước lượng \(first)…\(maximum) inode bằng pathleak. Đây không phải giới hạn toàn filesystem; tra Bundle ID trước khi dò ẩn danh.")
-            while first <= maximum {
-                try ContainerScanProgress.shared.checkCancellation(sessionID)
-                // Resume a cancelled chunk from its beginning; no unseen child
-                // is skipped after cancellation between enumeration and inspection.
-                worseQueryResume[resumeKey] = (first, maximum)
-                let last = first + min(chunkSize - 1, maximum - first)
-                let paths = try WorseQueryHelper.enumeratePaths(in: appDataRoot, from: first, through: last)
-                for path in paths {
-                    do { try inspect(path) }
-                    catch is CancellationError { throw CancellationError() }
-                    catch {
-                        if (error as? WorseQueryError)?.blocksContainerPreparation == true { throw error }
-                        ContainerScanProgress.shared.checkpoint(sessionID, message: "Không nhận được handle: \(error.localizedDescription)")
-                    }
-                }
-                ContainerScanProgress.shared.report(sessionID, scanned: last, total: maximum, candidates: candidates, grants: grants,
+                ContainerScanProgress.shared.report(sessionID, scanned: 0, total: 0, candidates: candidates, grants: grants,
                     readable: readable, identified: identified, matched: found.count,
-                    message: "Phạm vi hiện tại \(last)/\(maximum) inode; \(candidates) thư mục, \(grants) handle, \(readable) đọc được, \(identified) định danh hợp lệ, \(found.count) đúng mục tiêu.")
-                exhaustedWindow = last == maximum
-                if found.count == targets.count || (!forceScan && !found.isEmpty) || exhaustedWindow { break }
-                first = last + 1
+                    message: "Tra theo Bundle ID: \(found.count)/\(targets.count) ứng dụng đã được cấp quyền và đọc.")
+                if found.count == targets.count || (!forceScan && !found.isEmpty) { return found }
+
+                if useHotdog {
+                    ContainerScanProgress.shared.checkpoint(sessionID, message: "hotd0g: liệt kê trực tiếp Containers/Data/Application…")
+                    if let children = HotdogHelper.listDirectory(at: "/private/var/mobile/Containers/Data/Application") {
+                        for child in children {
+                            try ContainerScanProgress.shared.checkCancellation(sessionID)
+                            do { try inspect(child, source: "hotdog_list") }
+                            catch is CancellationError { throw CancellationError() }
+                            catch { lastGrantError = error }
+                            if found.count == targets.count { break }
+                        }
+                    }
+                    if found.isEmpty { throw lastGrantError ?? HotdogError.tokenDenied(HotdogHelper.statusText) }
+                    return found
+                }
+
+                let group = WorseQueryHelper.resolveActiveAppGroup() ?? ""
+                let resumeKey = AppInfo.osBuild + "|" + group + "|" + targets.sorted().joined(separator: ",")
+                if forceScan { worseQueryResume.removeValue(forKey: resumeKey) }
+                let prior = worseQueryResume[resumeKey]
+                let maximum = try prior?.maximum ?? WorseQueryHelper.currentFilesystemMaxInode()
+                let chunkSize: UInt64 = 50_000
+                var first: UInt64 = prior?.next ?? 1
+                var exhaustedWindow = false
+                ContainerScanProgress.shared.report(sessionID, scanned: first - 1, total: maximum, candidates: candidates, grants: grants,
+                    readable: readable, identified: identified, matched: found.count,
+                    message: "Dò dự phòng phạm vi ước lượng \(first)…\(maximum) inode bằng pathleak. Đây không phải giới hạn toàn filesystem.")
+                while first <= maximum {
+                    try ContainerScanProgress.shared.checkCancellation(sessionID)
+                    // Resume a cancelled chunk from its beginning; no unseen child
+                    // is skipped after cancellation between enumeration and inspection.
+                    worseQueryResume[resumeKey] = (first, maximum)
+                    let last = first + min(chunkSize - 1, maximum - first)
+                    let paths = try WorseQueryHelper.enumeratePaths(in: appDataRoot, from: first, through: last)
+                    for path in paths {
+                        do { try inspect(path) }
+                        catch is CancellationError { throw CancellationError() }
+                        catch {
+                            if blocksPreparationImmediately(error) { throw error }
+                            ContainerScanProgress.shared.checkpoint(sessionID, message: "Không nhận được handle: \(error.localizedDescription)")
+                        }
+                    }
+                    ContainerScanProgress.shared.report(sessionID, scanned: last, total: maximum, candidates: candidates, grants: grants,
+                        readable: readable, identified: identified, matched: found.count,
+                        message: "Phạm vi hiện tại \(last)/\(maximum) inode; \(candidates) thư mục, \(grants) handle, \(readable) đọc được, \(identified) định danh hợp lệ, \(found.count) đúng mục tiêu.")
+                    exhaustedWindow = last == maximum
+                    if found.count == targets.count || (!forceScan && !found.isEmpty) || exhaustedWindow { break }
+                    first = last + 1
+                }
+                worseQueryResume.removeValue(forKey: resumeKey)
+                if found.count < targets.count {
+                    ContainerScanProgress.shared.checkpoint(sessionID,
+                        message: "\(exhaustedWindow ? "Đã hết phạm vi inode ước lượng" : "Đã xác minh ứng dụng có thể dùng; các mục tùy chọn còn lại sẽ được dò khi cần"); chưa xác minh: \(targets.subtracting(found.keys).sorted().joined(separator: ", ")). Không kết luận ứng dụng chưa cài.")
+                }
+                if found.isEmpty {
+                    if grants == 0, let lastGrantError { throw lastGrantError }
+                    if candidates > 0 && readable == 0 {
+                        throw WorseQueryError.localFilesystemFailure("Quyền đọc thư mục container bị từ chối")
+                    }
+                    if !conflictingTargets.isEmpty {
+                        throw WorseQueryError.containerDiscoveryFailed("IDENTITY conflict: xung đột định danh ứng dụng")
+                    }
+                    ContainerScanProgress.shared.checkpoint(sessionID,
+                        message: "Đã hoàn tất chuẩn bị môi trường worse_query; chưa tìm thấy ứng dụng đích trong phạm vi quét hiện tại.")
+                    throw WorseQueryError.containerDiscoveryFailed(targets.sorted().joined(separator: ", "))
+                }
+                return found
             }
-            worseQueryResume.removeValue(forKey: resumeKey)
-            if found.count < targets.count {
-                ContainerScanProgress.shared.checkpoint(sessionID,
-                    message: "\(exhaustedWindow ? "Đã hết phạm vi inode ước lượng" : "Đã xác minh ứng dụng có thể dùng; các mục tùy chọn còn lại sẽ được dò khi cần"); chưa xác minh: \(targets.subtracting(found.keys).sorted().joined(separator: ", ")). Không kết luận ứng dụng chưa cài.")
+
+            let initialHotdog = ExploitSupportPolicy.currentEffectiveAccessProvider == .hotdog
+            do {
+                return try runDiscovery(useHotdog: initialHotdog)
+            } catch let error as WorseQueryError where !initialHotdog && HotdogHelper.isOSSupported {
+                switch error {
+                case .appGroupUnavailable, .localFilesystemFailure, .symlinkCreationFailed,
+                     .queryRejected, .kernelRefusedExtension, .extensionConsumptionFailed:
+                    ContainerScanProgress.shared.checkpoint(sessionID,
+                        message: "worse_query không khả dụng trên bản ký hiện tại; tự động chuyển sang hotd0g…")
+                    return try runDiscovery(useHotdog: true)
+                default:
+                    throw error
+                }
             }
-            guard !found.isEmpty else {
-                if grants == 0, let lastGrantError { throw lastGrantError }
-                throw WorseQueryError.containerDiscoveryFailed(targets.sorted().joined(separator: ", "))
-            }
-            return found
         }
     }
 
@@ -548,16 +503,19 @@ enum ContainerStore {
             diagnostics.append("directory_read=failed domain=\(failure.domain) code=\(failure.code)")
         }
         var xattr: Data?
-        let size = getxattr(path, "com.apple.containermanager.identifier", nil, 0, 0, 0)
-        if size > 0 && size <= 4096 {
-            var bytes = [UInt8](repeating: 0, count: size)
-            let count = getxattr(path, "com.apple.containermanager.identifier", &bytes, bytes.count, 0, 0)
-            if count > 0 && count <= bytes.count {
-                xattr = Data(bytes.prefix(count))
-                diagnostics.append("xattr_bytes=\(count)")
-            } else { diagnostics.append("xattr_read=failed errno=\(errno)") }
-        } else if size < 0 { diagnostics.append("xattr_size=failed errno=\(errno)") }
-        else { diagnostics.append("xattr_size=invalid bytes=\(size)") }
+        let xattrNames = ["com.apple.containermanager.identifier", "com.apple.containermanager.identity"]
+        for attrName in xattrNames where xattr == nil {
+            let size = getxattr(path, attrName, nil, 0, 0, 0)
+            if size > 0 && size <= 4096 {
+                var bytes = [UInt8](repeating: 0, count: size)
+                let count = getxattr(path, attrName, &bytes, bytes.count, 0, 0)
+                if count > 0 && count <= bytes.count {
+                    xattr = Data(bytes.prefix(count))
+                    diagnostics.append("xattr_bytes=\(count)")
+                } else { diagnostics.append("xattr_read=failed errno=\(errno)") }
+            }
+        }
+        if xattr == nil { diagnostics.append("xattr_size=unavailable errno=\(errno)") }
         var metadata: Data?
         do {
             let bytes = try Data(contentsOf: URL(fileURLWithPath: metadataPath(for: path)))
@@ -572,29 +530,6 @@ enum ContainerStore {
         return (evidence.identifier, readable, diagnostics)
     }
 
-    /// Called only while the transaction holds a fresh scoped grant. A saved
-    /// UUID alone is insufficient; missing metadata needs a fresh exact system
-    /// lookup for this identifier, and conflicting identity is always rejected.
-    static func validateWorseQueryTransactionIdentity(path: String, bundleID: String) -> Bool {
-        guard !Thread.isMainThread,
-              (try? PatchPathValidator.canonicalBundleIdentifier(bundleID)) == bundleID else { return false }
-        let clean = ContainerDiscoveryMerger.canonicalPath(path)
-        guard isApplicationContainerPath(clean) else { return false }
-        let evidence = readWorseQueryIdentity(clean)
-        guard evidence.readable, !evidence.diagnostics.contains("identity=conflict") else { return false }
-        if let identifier = evidence.identifier { return identifier == bundleID }
-        var lookupError: NSString?
-        if let lookup = MCMContainerPathForWorseQuery(2, bundleID, false, &lookupError) {
-            let resolved = ContainerDiscoveryMerger.canonicalPath(lookup)
-            if isApplicationContainerPath(resolved) { return resolved == clean }
-        }
-        if let lookup = containerPathForBundleID(bundleID) {
-            let resolved = ContainerDiscoveryMerger.canonicalPath(lookup)
-            return isApplicationContainerPath(resolved) && resolved == clean
-        }
-        return false
-    }
-
     private static func resolveContainerWithWorseQuery(bundleID: String) throws -> String {
         let found = try prepareIOS27Access(bundleIDs: [bundleID])
         guard let path = found[bundleID] else { throw WorseQueryError.containerDiscoveryFailed(bundleID) }
@@ -602,7 +537,7 @@ enum ContainerStore {
     }
 
     static func resolveAppContainerPathByMetadataScan(bundleID: String) -> String? {
-        if ExploitSupportPolicy.currentRequiresWorseQueryPreparation {
+        if ExploitSupportPolicy.currentRequiresDirectPreparation {
             return IOS27ContainerSession.path(for: bundleID)
         }
         guard ExploitSupportPolicy.currentAccessProvider == .legacy3105 else { return nil }
@@ -1027,7 +962,9 @@ enum ContainerStore {
         let metadataPath = metadataPath(for: containerPath)
 
         var data: Data?
-        if WorseQueryHelper.isAvailable && WorseQueryHelper.isScopeSupported(for: containerPath) {
+        if ExploitSupportPolicy.currentEffectiveAccessProvider == .hotdog && HotdogHelper.isScopeSupported(for: containerPath) {
+            data = try? HotdogHelper.readFile(at: metadataPath)
+        } else if WorseQueryHelper.isAvailable && WorseQueryHelper.isScopeSupported(for: containerPath) {
             data = try? WorseQueryHelper.readFile(at: metadataPath)
         }
         if data == nil {
@@ -1066,6 +1003,13 @@ enum ContainerStore {
 
     static func grantContainerAccess(_ containerPath: String) -> Int64 {
         let clean = containerPath.hasSuffix("/") ? String(containerPath.dropLast()) : containerPath
+        if ExploitSupportPolicy.currentEffectiveAccessProvider == .hotdog && HotdogHelper.isScopeSupported(for: clean) {
+            do {
+                return try HotdogHelper.acquireAccess(for: clean)
+            } catch {
+                log("hotd0g: container grant failed: \(error.localizedDescription)")
+            }
+        }
         if WorseQueryHelper.isAvailable && WorseQueryHelper.isScopeSupported(for: clean) {
             do {
                 return try WorseQueryHelper.acquireAccess(for: clean)

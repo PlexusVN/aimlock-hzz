@@ -6,9 +6,11 @@ enum ProtectedArtifactError: LocalizedError {
     case invalidDocument
     case invalidSignature
     case contextMismatch
+    case recipientKeyMismatch
     case authenticationFailed
     case clockNotSynchronized
     case grantExpired
+    case trustedTimeUnavailable
 
     var errorDescription: String? {
         switch self {
@@ -16,19 +18,32 @@ enum ProtectedArtifactError: LocalizedError {
             return "Ngày và giờ trên thiết bị chưa khớp máy chủ. Hãy bật Ngày & giờ tự động trong Cài đặt rồi thử lại."
         case .grantExpired:
             return "Quyền tải đã hết hạn trước khi hoàn tất xác minh. Hãy kiểm tra kết nối và ngày giờ tự động, rồi thử tải lại."
+        case .trustedTimeUnavailable:
+            return "Chưa xác minh được thời hạn tải từ máy chủ. Hãy thử tải lại."
+        case .recipientKeyMismatch:
+            return "Khóa nhận dữ liệu cần đồng bộ lại với máy chủ. Hãy thử tải lại để mở phiên mới."
         default:
             return "Không thể xác minh hoặc giải mã dữ liệu được cấp cho thiết bị này."
         }
     }
 }
 
-// An HTTP Date is admitted only from SecureAPIClient's system-trusted and
-// certificate-pinned response. Account for the complete round trip and the
-// header's one-second precision conservatively; this can shorten a grant's
-// usable lifetime, never extend its server expiry.
+// A response date is admitted only by ProtectedDownloadService after its exact
+// HTTPS origin passes system trust and certificate pinning. Account for the
+// entire round trip and HTTP Date's one-second precision conservatively: the
+// estimate may shorten a grant's usable lifetime, never extend its expiry.
 struct ProtectedResponseTime {
+    // ContinuousClock advances while the device sleeps. A grant must never
+    // receive extra lifetime because the app was suspended during a transfer.
+    private static let clock = ContinuousClock()
+    private static let origin = clock.now
     private let upperBoundAtReceipt: TimeInterval
     private let receivedAt: TimeInterval
+
+    static var continuousTime: TimeInterval {
+        let value = origin.duration(to: clock.now).components
+        return Double(value.seconds) + Double(value.attoseconds) / 1_000_000_000_000_000_000
+    }
 
     init?(serverDate: Date, requestStartedAt: TimeInterval, receivedAt: TimeInterval) {
         let roundTrip = receivedAt - requestStartedAt
@@ -103,8 +118,8 @@ private struct ProtectedArtifactGrant: Decodable {
 /// JSONEncoder formatting, locale, escaped slashes or unordered dictionaries.
 final class ProtectedArtifactDecoder {
     static let shared = ProtectedArtifactDecoder()
-    static let maximumArtifactBytes = 50 * 1024 * 1024
-    private static let artifactProtocol = "astra-artifact-v1"
+    static let maximumArtifactBytes = 150 * 1024 * 1024
+    private static let artifactProtocol = "novax-artifact-v1"
     private static let wrapAlgorithm = "P256-ECDH-HKDF-SHA256-A256GCM"
     private let verifier: ServerSignatureVerifier
     private let recipientIdentity: () throws -> (id: String, publicKey: Data)
@@ -138,20 +153,19 @@ final class ProtectedArtifactDecoder {
 
     func decrypt(signedManifest: Data, signedGrant: Data, ciphertext: Data,
                  recipientID: String, sessionID: String, requestNonce: String,
-                 expectedArtifactID: String, expectedGrantID: String, now: Date = Date()) throws -> Data {
+                 expectedArtifactID: String, expectedGrantID: String, now: Date = Date(),
+                 verificationDate: (() throws -> Date)? = nil) throws -> Data {
         let manifestDocument = try verifiedDocument(signedManifest, type: "manifest")
         let manifest = try manifestBody(manifestDocument)
         let grantDocument = try verifiedDocument(signedGrant, type: "grant")
         let grant = try grantBody(grantDocument)
         let recipient = try recipientIdentity()
-        let nowSeconds = Int64(now.timeIntervalSince1970)
         guard manifest.artifactId == expectedArtifactID,
               grant.grantId == expectedGrantID,
               grant.artifactId == manifest.artifactId,
               grant.manifestDigest == Self.sha256(try Self.canonicalData(manifestDocument)),
               recipient.id == recipientID, grant.recipientId == recipientID,
               recipient.publicKey.count == 65, recipient.publicKey.first == 4,
-              grant.recipientKeySHA256 == Self.sha256(recipient.publicKey),
               grant.sessionId == sessionID, grant.requestNonce == requestNonce,
               Self.matches(requestNonce, #"^[0-9a-f]{32}$"#),
               UUID(uuidString: sessionID) != nil, UUID(uuidString: recipientID) != nil,
@@ -159,10 +173,26 @@ final class ProtectedArtifactDecoder {
               Self.sha256(ciphertext) == manifest.ciphertextSHA256 else {
             throw ProtectedArtifactError.contextMismatch
         }
+        // Only classify a recipient mismatch after both signatures and every
+        // outer context binding are valid. It may reset the next local session,
+        // but never makes forged documents eligible for identity replacement.
+        guard grant.recipientKeySHA256 == Self.sha256(recipient.publicKey) else {
+            throw ProtectedArtifactError.recipientKeyMismatch
+        }
         // Report a trusted grant's time failure separately. Keep the absolute
         // expiry and every signature/recipient/session/nonce check unchanged.
-        guard grant.issuedAt <= nowSeconds else { throw ProtectedArtifactError.clockNotSynchronized }
-        guard nowSeconds < grant.expiresAt else { throw ProtectedArtifactError.grantExpired }
+        func checkDeadline() throws {
+            let current = try verificationDate?() ?? now
+            guard current.timeIntervalSince1970.isFinite,
+                  current.timeIntervalSince1970 >= 0,
+                  current.timeIntervalSince1970 < Double(Int64.max) else {
+                throw ProtectedArtifactError.trustedTimeUnavailable
+            }
+            let seconds = Int64(current.timeIntervalSince1970)
+            guard grant.issuedAt <= seconds else { throw ProtectedArtifactError.clockNotSynchronized }
+            guard seconds < grant.expiresAt else { throw ProtectedArtifactError.grantExpired }
+        }
+        try checkDeadline()
 
         let envelope = grant.keyEnvelope
         let peer = try Self.base64(envelope.ephemeralPublicKey, count: 65)
@@ -172,7 +202,7 @@ final class ProtectedArtifactDecoder {
         let shared = try sharedSecret(peer)
         let wrappingKey = shared.hkdfDerivedSymmetricKey(using: SHA256.self,
             salt: try Self.base64(envelope.salt, count: 32),
-            sharedInfo: Data("astra-artifact-v1/device-key-wrap".utf8), outputByteCount: 32)
+            sharedInfo: Data("novax-artifact-v1/device-key-wrap".utf8), outputByteCount: 32)
         do {
             let wrapped = try AES.GCM.SealedBox(
                 nonce: AES.GCM.Nonce(data: Self.base64(envelope.nonce, count: 12)),
@@ -192,7 +222,13 @@ final class ProtectedArtifactDecoder {
                   Self.sha256(plaintext) == manifest.plaintextSHA256 else {
                 throw ProtectedArtifactError.authenticationFailed
             }
+            try Task.checkCancellation()
+            try checkDeadline()
             return plaintext
+        } catch let error as ProtectedArtifactError {
+            throw error
+        } catch is CancellationError {
+            throw CancellationError()
         } catch {
             throw ProtectedArtifactError.authenticationFailed
         }
@@ -234,7 +270,7 @@ final class ProtectedArtifactDecoder {
         guard UUID(uuidString: manifest.artifactId) != nil,
               Self.matches(manifest.releaseId, #"^[A-Za-z0-9_.:@-]{1,128}$"#),
               manifest.releaseVersion > 0, manifest.releaseVersion <= 9_007_199_254_740_991,
-              AppSecurityConfiguration.supportsProtectedArtifact(variant: manifest.variant, kind: manifest.kind),
+              AppSecurityConfiguration.permitsProtectedArtifact(variant: manifest.variant, kind: manifest.kind),
               manifest.fileName.utf8.count <= 255,
               Self.matches(manifest.fileName, #"^[A-Za-z0-9_~%+ .()=-]+$"#),
               manifest.fileName != ".", manifest.fileName != "..",

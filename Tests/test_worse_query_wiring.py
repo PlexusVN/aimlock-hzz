@@ -1,4 +1,4 @@
-"""Verify worse_query and pathleak integration wiring in Astra (NovaX)."""
+"""Verify worse_query and pathleak integration wiring in NovaX (NovaX)."""
 from pathlib import Path
 import plistlib
 import unittest
@@ -72,9 +72,7 @@ class WorseQueryWiringTests(unittest.TestCase):
         patch_path = ROOT / 'ThreeOneOSFive' / 'helpers' / 'FeaturePatchService.swift'
         content = patch_path.read_text(encoding='utf-8')
         self.assertIn('PatchEngineApplicationStore.requireDirectRestore', content)
-        self.assertIn('DevicePatchService.restore(receipt: receipt, allowChangedTargets: preserveLater || allowChangedTargets', content)
-        self.assertIn('expectedCurrentState: expectedCurrentState, preparedContainers: roots', content)
-        self.assertIn('let allowChangedTargets = confirmation.map { !$0.changedPaths.isEmpty } ?? false', content)
+        self.assertIn('WorseQueryHelper.removeItem', content)
 
     def test_exploit_support_policy_covers_worse_query(self):
         policy_path = ROOT / 'ThreeOneOSFive' / 'helpers' / 'KernelExploit.swift'
@@ -89,7 +87,7 @@ class WorseQueryWiringTests(unittest.TestCase):
         store_swift = ROOT / 'ThreeOneOSFive' / 'helpers' / 'ContainerStore.swift'
         content = store_swift.read_text(encoding='utf-8')
         self.assertIn('containerPathForBundleID', content)
-        self.assertIn('astra.resolved_container.', content)
+        self.assertIn('novax.resolved_container.', content)
         self.assertIn('pathleak(appDataRoot', content)
         self.assertIn('grantContainerAccess(lsPath)', content)
 

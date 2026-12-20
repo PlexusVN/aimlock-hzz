@@ -6,7 +6,7 @@ tests previously skipped. It never accesses a device key store or network servic
 """
 from pathlib import Path
 import sys
-from check_airlift_pairing_finish import extract_function
+from source_extract import extract_function
 
 ROOT = Path(__file__).resolve().parents[1]
 HELPERS = ROOT / 'ThreeOneOSFive/helpers'
@@ -26,23 +26,15 @@ def source() -> str:
                             decoder.index('struct ProtectedArtifactManifest:')]
     canonical = extract_function(decoder, 'private static func canonicalJSON(')
     methods = '\n'.join(extract_function(download, signature) for signature in [
-        'private func dictionary(', 'private func downloadArtifact(', 'private func validateDescriptor(',
-        'private func acceptSession(', 'private func resolveCodePatch(',
-        ])
+        'private func dictionary(', 'private func downloadArtifact(',
+        'private nonisolated func decodeArtifactContent(', 'private nonisolated func validateDescriptor('])
     return '''import Foundation
 import CoreFoundation
 
 enum DownloadCheckFailure: Error { case failed(String) }
-// The real read-only executor has independent timeout/concurrency tests.
-// This fixture keeps OS/crypto boundary counters isolated on MainActor.
-@MainActor enum DirectPatchPreparation {
-    static func run<T>(operation: @MainActor () async throws -> T) async throws -> T { try await operation() }
-}
 enum FeaturePatchError: Error { case notAuthenticated }
-enum GamePatchVariant: String { case ffth, ffmax }
-enum FeaturePatchService { enum CodePatchKind: String { case mod, original } }
 enum DeviceIdentityError: Error { case identityMissing, invalidIdentity }
-enum ProtectedArtifactError: Error { case invalidDocument, contextMismatch, authenticationFailed }
+enum ProtectedArtifactError: Error { case invalidDocument, contextMismatch, authenticationFailed, trustedTimeUnavailable }
 typealias SharedSecret = Data
 
 // Use the host's independent SHA-256 implementation, never a fake digest table.
@@ -74,8 +66,6 @@ enum SHA256 {
 final class DeviceIdentityService {
     var deviceID: String? = "30000000-0000-4000-8000-000000000001"
     var agreementBase64 = Data(repeating: 7, count: 65).base64EncodedString()
-    var serverKeyID: Int?
-    func persistServerKeyID(_ id: Int) throws { serverKeyID = id }
     func persistedEnrollmentID() throws -> String? { deviceID }
     func getOrCreateAgreementKey() throws -> (publicKeyX963Base64: String, assurance: String) {
         (agreementBase64, "fixture-only")
@@ -92,13 +82,6 @@ final class ServerSignatureVerifier { static let shared = ServerSignatureVerifie
     }
 }
 @MainActor final class AuthManager {}
-@MainActor final class ProtectedAuthContext {
-    var binding = "fixture-license"
-    var valid = true
-    func validate() throws {
-        guard valid else { throw FeaturePatchError.notAuthenticated }
-    }
-}
 ''' + errors + descriptor + result + response_time + manifest + '''
 // Boundary double only: cryptographic verification/decryption is covered with
 // production CryptoKit in the separate signed-catalog regression. Here the
@@ -124,16 +107,17 @@ final class ProtectedArtifactDecoder {
         let object = try JSONSerialization.jsonObject(with: data) as! [String: Any]
         let manifest = try JSONDecoder().decode(ProtectedArtifactManifest.self,
             from: Self.canonicalData(object["body"]!))
-        guard AppSecurityConfiguration.supportsProtectedArtifact(variant: manifest.variant, kind: manifest.kind) else {
+        guard AppSecurityConfiguration.permitsProtectedArtifact(variant: manifest.variant, kind: manifest.kind) else {
             throw ProtectedArtifactError.invalidDocument
         }
         return manifest
     }
     func decrypt(signedManifest: Data, signedGrant: Data, ciphertext: Data,
                  recipientID: String, sessionID: String, requestNonce: String,
-                 expectedArtifactID: String, expectedGrantID: String, now: Date) throws -> Data {
+                 expectedArtifactID: String, expectedGrantID: String,
+                 verificationDate: () throws -> Date) throws -> Data {
         Self.decryptCalls += 1
-        Self.verificationDate = now
+        Self.verificationDate = try verificationDate()
         let recipient = try recipientIdentity!()
         let manifest = try JSONSerialization.jsonObject(with: signedManifest) as! [String: Any]
         let grant = try JSONSerialization.jsonObject(with: signedGrant) as! [String: Any]
@@ -156,18 +140,16 @@ final class ProtectedArtifactDecoder {
     typealias Transport = (String, [String: Any]) async throws -> (Data, String)
     var identity: DeviceIdentityService? = DeviceIdentityService()
     var sessionID = ProtectedArtifactDecoder.expectedSessionID
-    var sessionToken = "fixture-token"
-    var sessionExpiry = Date.distantPast
-    var currentAuthContext: ProtectedAuthContext? = ProtectedAuthContext()
     var licenseDigest = "fixture-license"
     var lastResponseTime: ProtectedResponseTime?
     var validLicense = true
     var requests: [String] = []
     var transport: Transport
-    init(transport: @escaping Transport) { self.transport = transport }
-    func accept(_ data: Data) throws { try acceptSession(data) }
-    func resolve() async throws -> ProtectedArtifactDescriptor {
-        try await resolveCodePatch(variant: .ffth, kind: .mod)
+    init(transport: @escaping Transport) {
+        self.transport = transport
+        let receipt = ProtectedResponseTime.continuousTime
+        lastResponseTime = ProtectedResponseTime(serverDate: Date(timeIntervalSince1970: 1000),
+            requestStartedAt: receipt, receivedAt: receipt)
     }
     func run(_ descriptor: ProtectedArtifactDescriptor) async throws -> ProtectedCodePatchDownload {
         try await downloadArtifact(descriptor, auth: AuthManager())

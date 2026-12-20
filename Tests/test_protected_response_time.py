@@ -5,7 +5,7 @@ import shutil
 import subprocess
 import tempfile
 import unittest
-from check_airlift_pairing_finish import extract_function
+from source_extract import extract_function
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -13,7 +13,7 @@ ROOT = Path(__file__).resolve().parents[1]
 class ProtectedResponseTimeChecks(unittest.TestCase):
     def test_actual_policy_is_independent_of_wall_clock_and_never_extends_expiry(self):
         compiler = shutil.which('swiftc')
-        distro = os.environ.get('ASTRA_SWIFT_WSL_DISTRIBUTION')
+        distro = os.environ.get('NOVAX_SWIFT_WSL_DISTRIBUTION')
         if compiler:
             command, translate = [compiler], str
             execute = lambda p: [str(p)]
@@ -46,8 +46,12 @@ class ProtectedResponseTimeChecks(unittest.TestCase):
         self.assertLess(body.index('guard (200..<300).contains(response.statusCode)'), sample)
         artifact = extract_function(source, '    private func downloadArtifact(')
         self.assertIn('let contentTime = lastResponseTime', artifact)
-        self.assertIn('now: contentTime?.verificationDate', artifact)
-        self.assertIn('try validateDescriptor(', artifact)
+        worker = extract_function(source, '    private nonisolated func decodeArtifactContent(')
+        self.assertIn('guard let contentTime else', artifact)
+        self.assertIn('Task.detached(priority:', artifact)
+        self.assertIn('contentTime.verificationDate(at: ProtectedResponseTime.continuousTime)', worker)
+        self.assertIn('try validateDescriptor(', worker)
+        self.assertNotIn('serverGrantDate', source)
         self.assertIn('try requireCurrentLicense(auth)', artifact)
         self.assertNotIn('while true', artifact)
 

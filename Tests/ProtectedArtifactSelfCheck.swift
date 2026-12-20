@@ -15,6 +15,9 @@ final class CertPinningDelegate: NSObject, URLSessionTaskDelegate {
 
 final class NetworkSecurityGuard {
     static let shared = NetworkSecurityGuard()
+    static func requireNoSystemProxy() throws {}
+    static func hasExplicitSystemProxy() -> Bool { false }
+    func observePathChanges(_ onChange: @escaping @Sendable () -> Void) {}
     func probeConnection() async -> NetworkProbeResult { .unavailable("No network in offline self-check") }
 }
 
@@ -68,44 +71,32 @@ struct ProtectedArtifactSelfCheck {
         }
         return result
     }
-
-    static func checkResponseTime() throws {
-        let server = Date(timeIntervalSince1970: 1_700_000_000)
-        let sample = try requireResponseTime(serverDate: server, started: 100, received: 102)
-        try require(abs(sample.timeIntervalSince1970 - 1_700_000_003) < 0.001,
-                    "trusted server date includes conservative RTT/header precision")
-        try require(abs((try requireResponseTime(serverDate: server, started: 100, received: 102,
-                                                 uptime: 105)).timeIntervalSince1970 - 1_700_000_006) < 0.001,
-                    "verification date advances from monotonic uptime")
-        try require(ProtectedResponseTime.httpDate("Wed, 15 Nov 2023 10:00:00 GMT") != nil,
-                    "valid HTTP date parses")
-        try require(ProtectedResponseTime.httpDate("not-a-date") == nil,
-                    "invalid HTTP date is ignored")
-        try require(ProtectedResponseTime.httpDate(String(repeating: "x", count: 65)) == nil,
-                    "oversized HTTP date is ignored")
-    }
-
-    private static func requireResponseTime(serverDate: Date, started: TimeInterval,
-                                            received: TimeInterval, uptime: TimeInterval = 102) throws -> Date {
-        guard let sample = ProtectedResponseTime(serverDate: serverDate,
-                requestStartedAt: started, receivedAt: received),
-              let verified = sample.verificationDate(at: uptime) else {
-            throw SelfCheckFailure.failed("response time sample")
-        }
-        return verified
-    }
     @MainActor
     static func main() async throws {
-        try checkResponseTime()
         try require(AppSecurityConfiguration.protectedBundleID(forVariant: "ffth") == "com.dts.freefireth", "FFTH apply target")
         try require(AppSecurityConfiguration.protectedBundleID(forVariant: "ffmax") == "com.dts.freefiremax", "FFMAX apply target")
         try require(AppSecurityConfiguration.protectedBundleID(forVariant: "capcut") == "com.lemon.lvoverseas", "CapCut apply target")
         try require(AppSecurityConfiguration.protectedBundleID(forVariant: "unknown") == nil, "unknown apply target rejected")
+        try require(AppSecurityConfiguration.protectedBundleID(forVariant: "bundle:com.example.Editor") == "com.example.Editor", "custom apply target")
+        try require(AppSecurityConfiguration.protectedBundleID(forVariant: "bundle:com.apple.mobilenotes") == "com.apple.mobilenotes", "system application target")
+        try require(AppSecurityConfiguration.protectedBundleID(forVariant: "bundle:Com.Example-App.Editor") == "Com.Example-App.Editor", "target case retained")
+        try require(AppSecurityConfiguration.protectedBundleID(forVariant: "com.example.Editor") == nil, "custom variant prefix required")
+        for invalid in ["bundle:", "bundle:com..example", "bundle:com.-example", "bundle:com.example-", "bundle:com.foo\n.app", "bundle:com.example/*", "bundle:com.ex\u{00e9}mple"] {
+            try require(AppSecurityConfiguration.protectedBundleID(forVariant: invalid) == nil, "malformed target rejected: " + invalid)
+        }
+        try require(AppSecurityConfiguration.permitsProtectedArtifact(variant: "bundle:com.example.Editor", kind: "package"), "custom package permitted")
+        try require(AppSecurityConfiguration.permitsProtectedArtifact(variant: "ffth", kind: "mod"), "legacy native mod retained")
+        try require(AppSecurityConfiguration.permitsProtectedArtifact(variant: "ffmax", kind: "original"), "legacy native restore retained")
+        for variant in ["bundle:com.example.Editor", "bundle:com.dts.freefireth", "capcut"] {
+            for kind in ["mod", "original"] {
+                try require(!AppSecurityConfiguration.permitsProtectedArtifact(variant: variant, kind: kind), "native target remains restricted")
+            }
+        }
+        try require(!AppSecurityConfiguration.permitsProtectedArtifact(variant: "ffth", kind: "unknown"), "unknown artifact kind rejected")
         let path = CommandLine.arguments.dropFirst().first ?? "Tests/Fixtures/artifact_crypto_v1.json"
         let fixtureData = try Data(contentsOf: URL(fileURLWithPath: path))
         let fixture = try JSONSerialization.jsonObject(with: fixtureData) as! [String: Any]
         let manifestObject = fixture["signedManifest"] as! [String: Any]
-        try checkSignedManifestCapability(manifestObject)
         let grantObject = fixture["signedGrant"] as! [String: Any]
         let grantBody = grantObject["body"] as! [String: Any]
         let context = fixture["verificationContext"] as! [String: Any]
@@ -135,6 +126,33 @@ struct ProtectedArtifactSelfCheck {
                 expectedGrantID: expectedGrant ?? grantID, now: at ?? date)
         }
         try require(try decrypt() == bytes(fixture["expectedPlaintextHex"] as! String), "golden ECDH/HKDF/GCM plaintext")
+        var deadlineReads = 0
+        do {
+            _ = try decoder.decrypt(signedManifest: manifest, signedGrant: grant, ciphertext: ciphertext,
+                recipientID: recipientID, sessionID: sessionID, requestNonce: nonce,
+                expectedArtifactID: artifactID, expectedGrantID: grantID,
+                verificationDate: {
+                    deadlineReads += 1
+                    return deadlineReads == 1 ? date
+                        : Date(timeIntervalSince1970: (grantBody["expiresAt"] as! NSNumber).doubleValue)
+                })
+            throw SelfCheckFailure.failed("grant expired during crypto was returned")
+        } catch ProtectedArtifactError.grantExpired {
+            try require(deadlineReads == 2, "deadline must be checked before and after crypto")
+        }
+        let issuedDate = Date(timeIntervalSince1970: (grantBody["issuedAt"] as! NSNumber).doubleValue)
+        let responseClock = ProtectedResponseTime(serverDate: issuedDate,
+            requestStartedAt: 100, receivedAt: 100.2)!
+        let responseNow = responseClock.verificationDate(at: 100.3)!
+        try require(try decrypt(at: responseNow) == bytes(fixture["expectedPlaintextHex"] as! String),
+                    "pinned server response time authorizes a fresh grant without local clock dependence")
+        let expiredResponseClock = responseClock.verificationDate(at: 401)
+        try require(expiredResponseClock == nil, "stale response clock cannot authorize a later grant")
+        let expiryUptime = 100.2 + (grantBody["expiresAt"] as! NSNumber).doubleValue
+            - issuedDate.timeIntervalSince1970
+        try rejects("pinned clock cannot extend grant expiry") {
+            _ = try decrypt(at: responseClock.verificationDate(at: expiryUptime)!)
+        }
         var unsigned = manifestObject; unsigned.removeValue(forKey: "signature")
         try require(String(data: ProtectedArtifactDecoder.canonicalData(unsigned), encoding: .utf8) == expected["manifestSignatureInputUTF8"] as? String,
                     "manifest canonical signature bytes")
@@ -178,45 +196,7 @@ struct ProtectedArtifactSelfCheck {
         try checkDownloadRouteContract()
         try checkRequestRegistry()
         try await checkNetworkGate()
-        print("Astra security self-check: \(checks) checks passed")
-    }
-
-    static func checkSignedManifestCapability(_ template: [String: Any]) throws {
-        let attributes: [String: Any] = [kSecAttrKeyType as String: kSecAttrKeyTypeRSA,
-                                        kSecAttrKeySizeInBits as String: 2048]
-        guard let privateKey = SecKeyCreateRandomKey(attributes as CFDictionary, nil),
-              let publicKey = SecKeyCopyPublicKey(privateKey),
-              let publicData = SecKeyCopyExternalRepresentation(publicKey, nil) else {
-            throw SelfCheckFailure.failed("artifact capability test RSA generation")
-        }
-        let verifier = ServerSignatureVerifier(trustedPublicKeys: ["capability-fixture": publicData as Data])
-        let decoder = ProtectedArtifactDecoder(verifier: verifier,
-            recipientIdentity: { throw SelfCheckFailure.failed("manifest verification requested a device identity") },
-            sharedSecret: { _ in throw SelfCheckFailure.failed("manifest verification requested an agreement secret") })
-        for variant in ["ffth", "ffmax", "capcut", "generic", "unknown"] {
-            for kind in ["package", "mod", "original", "unknown"] {
-                var object = template
-                object.removeValue(forKey: "signature")
-                object["keyId"] = "capability-fixture"
-                var body = object["body"] as! [String: Any]
-                body["variant"] = variant; body["kind"] = kind; object["body"] = body
-                guard let signature = SecKeyCreateSignature(privateKey, .rsaSignatureMessagePKCS1v15SHA256,
-                        try ProtectedArtifactDecoder.canonicalData(object) as CFData, nil) else {
-                    throw SelfCheckFailure.failed("artifact capability test RSA signature")
-                }
-                object["signature"] = (signature as Data).base64EncodedString()
-                let data = try json(object)
-                let allowed = (kind == "package" && ["ffth", "ffmax", "capcut", "generic"].contains(variant))
-                    || (["mod", "original"].contains(kind) && ["ffth", "ffmax"].contains(variant))
-                if allowed {
-                    let result = try decoder.verifyManifest(data)
-                    try require(result.variant == variant && result.kind == kind,
-                                "supported signed manifest: \(variant)/\(kind)")
-                } else {
-                    try rejects("unsupported signed manifest: \(variant)/\(kind)") { _ = try decoder.verifyManifest(data) }
-                }
-            }
-        }
+        print("NovaX security self-check: \(checks) checks passed")
     }
 
     static func checkResponseEnvelope() throws {
@@ -236,13 +216,13 @@ struct ProtectedArtifactSelfCheck {
             "expires_ms": 1_730_000_060_000 as Int64,
             "payload_sha256": SHA256.hash(data: payload).map { String(format: "%02x", $0) }.joined(),
             "payload_b64": payload.base64EncodedString(), "signature": ""]
-        let unsigned = try JSONDecoder().decode(AstraServerEnvelope.self, from: json(object))
+        let unsigned = try JSONDecoder().decode(NovaXServerEnvelope.self, from: json(object))
         guard let signature = SecKeyCreateSignature(privateKey, .rsaSignatureMessagePKCS1v15SHA256,
                 Data(verifier.canonicalEnvelopeString(unsigned).utf8) as CFData, nil) else {
             throw SelfCheckFailure.failed("fixture RSA signature")
         }
         object["signature"] = (signature as Data).base64EncodedString()
-        let valid = try JSONDecoder().decode(AstraServerEnvelope.self, from: json(object))
+        let valid = try JSONDecoder().decode(NovaXServerEnvelope.self, from: json(object))
         try require(verifier.verifyEnvelope(envelope: valid, expectedNonce: nonce,
             expectedPurpose: "test-response", payloadData: payload, now: now), "valid response RSA signature")
         try require(!verifier.verifyEnvelope(envelope: valid, expectedNonce: "",
@@ -254,7 +234,7 @@ struct ProtectedArtifactSelfCheck {
         try require(!verifier.verifyEnvelope(envelope: valid, expectedNonce: nonce,
             expectedPurpose: "test-response", payloadData: payload, now: now.addingTimeInterval(60)), "response expiry rejected")
         object["signature"] = "invalid base64"
-        let malformed = try JSONDecoder().decode(AstraServerEnvelope.self, from: json(object))
+        let malformed = try JSONDecoder().decode(NovaXServerEnvelope.self, from: json(object))
         try require(!verifier.verifyEnvelope(envelope: malformed, expectedNonce: nonce,
             expectedPurpose: "test-response", payloadData: payload, now: now), "malformed signature fails closed")
     }

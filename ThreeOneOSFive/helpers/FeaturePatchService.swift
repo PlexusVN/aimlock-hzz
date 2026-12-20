@@ -2,56 +2,10 @@ import Foundation
 import UIKit
 import CryptoKit
 import Combine
-import ImageIO
-import Darwin
-
-// BEGIN FEATURE THUMBNAIL DECODER
-enum FeatureThumbnailDecoder {
-    static func decode(_ data: Data) -> UIImage? {
-        guard let source = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary),
-              let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [
-                kCGImageSourceCreateThumbnailFromImageAlways: true,
-                kCGImageSourceCreateThumbnailWithTransform: true,
-                kCGImageSourceThumbnailMaxPixelSize: 256,
-                kCGImageSourceShouldCacheImmediately: true
-              ] as CFDictionary) else { return nil }
-        return UIImage(cgImage: image)
-    }
-    static func read(_ url: URL) -> UIImage? { (try? Data(contentsOf: url)).flatMap(decode) }
-}
-// END FEATURE THUMBNAIL DECODER
 
 // MARK: - Feature Patch Models
 
-struct PatchRecoveryItem: Identifiable, Equatable, Sendable {
-    let projectID: UUID
-    var id: UUID { projectID }
-    let title: String
-    let state: PatchApplicationState
-    let requestedEnabled: Bool
-}
-
-struct PatchRestoreConfirmation: Identifiable {
-    let id = UUID()
-    let projectID: UUID
-    let receiptID: UUID
-    let changedPaths: [String]
-    fileprivate let authRevision: UInt64
-    fileprivate let currentStateSnapshot: Data
-    fileprivate let inspectedAt: Date
-}
-
-/// Display-only metadata. Journal/provenance, never this file, owns recovery
-/// state. Do not store payloads, passwords, URLs or authentication material.
-private struct CatalogRecoveryMetadata: Codable, Sendable {
-    let projectID: UUID
-    let title: String
-    let catalogIdentity: String
-    var requestedEnabled: Bool? = nil
-    var requestedBinding: String? = nil
-}
-
-struct PatchCategory: Identifiable, Codable, Equatable, Sendable {
+struct PatchCategory: Identifiable, Codable, Equatable {
     let id: Int
     let name: String
     let icon: String
@@ -74,7 +28,7 @@ struct PatchCategory: Identifiable, Codable, Equatable, Sendable {
     }
 }
 
-struct PatchItem: Identifiable, Codable, Equatable, Sendable {
+struct PatchItem: Identifiable, Codable, Equatable {
     let id: Int
     let categoryId: Int
     let name: String
@@ -141,7 +95,7 @@ struct PatchItem: Identifiable, Codable, Equatable, Sendable {
     }
 }
 
-struct PatchSyncResponse: Codable, Sendable {
+struct PatchSyncResponse: Codable {
     let success: Bool
     let hmac: String?
     let categories: [PatchCategory]
@@ -160,6 +114,12 @@ struct PatchSyncResponse: Codable, Sendable {
     }
 }
 
+struct CatalogRecoveryItem: Identifiable, Sendable {
+    let id: UUID
+    let name: String
+    let state: PatchApplicationState
+}
+
 struct PatchCategoriesResponse: Codable {
     let success: Bool
     let data: [PatchCategory]
@@ -170,7 +130,7 @@ struct PatchListResponse: Codable {
     let data: [PatchItem]
 }
 
-// MARK: - NovaX Native Patch Menu Models
+// MARK: - Aimlock Hzz Native Patch Menu Models
 
 enum GamePatchVariant: String, CaseIterable, Identifiable, Codable {
     case ffth
@@ -300,292 +260,38 @@ struct NovaXCommandResponse: Codable {
 struct FeaturePatchOperationProgress: Equatable, Sendable {
     enum Stage: Equatable, Sendable {
         case waiting, download, decode, target, access, write, restore
-
         var message: String {
             switch self {
-            case .waiting: return "Đang chờ thao tác dữ liệu trước hoàn tất…"
-            case .download: return "Đang tải và xác minh dữ liệu bảo mật…"
+            case .waiting: return "Đang chờ thao tác trước hoàn tất…"
+            case .download: return "Đang chuẩn bị chức năng…"
             case .decode: return "Đang kiểm tra dữ liệu chức năng…"
-            case .target: return "Đang xác minh ứng dụng và dữ liệu đích…"
+            case .target: return "Đang kiểm tra chức năng…"
             case .access: return "Đang kiểm tra kết nối và quyền truy cập…"
-            case .write: return "Đang ghi và xác minh dữ liệu. Vui lòng giữ app hoạt động."
-            case .restore: return "Đang khôi phục và xác minh dữ liệu. Vui lòng giữ app hoạt động."
+            case .write: return "Đang hoàn tất. Vui lòng giữ Aimlock Hzz hoạt động."
+            case .restore: return "Đang tắt chức năng. Vui lòng giữ Aimlock Hzz hoạt động."
             }
         }
-
-        var startsCommit: Bool { self == .write || self == .restore }
+        var canCancel: Bool { self != .write && self != .restore }
     }
-
     let id: UUID
     let identity: String
     var stage: Stage
     var cancellationPending = false
-    // A restore followed by re-apply is one operation. Later preparation must
-    // not re-enable cancellation after its first commit has already started.
-    var commitStarted = false
-    var isTakingLonger = false
     var message: String {
-        if cancellationPending { return "Đang dừng, chờ thao tác hiện tại kết thúc…" }
-        return stage.message + (isTakingLonger ? "\nHệ thống đang xử lý chậm hơn bình thường. Vui lòng chờ thao tác kết thúc." : "")
+        cancellationPending ? "Đang dừng, chờ thao tác hiện tại kết thúc…" : stage.message
     }
-    var canCancel: Bool { !commitStarted && !cancellationPending }
-}
-
-/// Cancellation can arrive off MainActor. Resolve it atomically with commit
-/// reservation so a queued UI cancellation cannot enter a write by accident.
-final class FeaturePatchOperationCancellation: @unchecked Sendable {
-    private let lock = NSLock()
-    private var cancellation: (() -> Void)?
-    private var cancellationRequested = false
-    private var commitStarted = false
-
-    func install(_ action: @escaping () -> Void) {
-        lock.lock()
-        cancellation = action
-        let requested = cancellationRequested
-        lock.unlock()
-        if requested { action() }
-    }
-
-    @discardableResult
-    func request() -> Bool {
-        lock.lock()
-        guard !commitStarted, !cancellationRequested else { lock.unlock(); return false }
-        cancellationRequested = true
-        let action = cancellation
-        lock.unlock()
-        action?()
-        return true
-    }
-
-    func beginCommit() throws {
-        lock.lock(); defer { lock.unlock() }
-        guard !cancellationRequested else { throw CancellationError() }
-        commitStarted = true
-    }
-
-    func finish() {
-        lock.lock(); defer { lock.unlock() }
-        cancellation = nil
-    }
+    var canCancel: Bool { stage.canCancel && !cancellationPending }
 }
 // END CATALOG OPERATION PROGRESS
 
-// BEGIN CATALOG PRESENTATION SNAPSHOT
-struct CatalogFeaturePresentation: Equatable, Sendable {
-    var state: PatchApplicationState = .off
-    var enabled = false
-}
-struct CatalogPresentationTarget: Sendable {
-    let key: String
-    let identity: String
-    let legacyIdentity: String
-}
-struct CatalogPresentationOverrides: Sendable {
-    var projectValues: [UUID: Bool] = [:]
-    var projectBindings: [UUID: String] = [:]
-    var catalogValues: [String: Bool] = [:]
-    var catalogBindings: [String: String] = [:]
-}
-struct CatalogPresentationSnapshot: Sendable {
-    var cards: [String: CatalogFeaturePresentation]
-    var inventory: [PatchRecoveryItem]
-    var inventoryError: String?
-}
-/// Display data only. Operations still read and validate their actual journal,
-/// authentication and target access. Rendering never invokes this reader.
-enum CatalogPresentationReader {
-    static func load(root: URL, defaults: UserDefaults, targets: [CatalogPresentationTarget],
-                     overrides: CatalogPresentationOverrides,
-                     onCards: @Sendable ([String: CatalogFeaturePresentation]) -> Void = { _ in }) throws -> CatalogPresentationSnapshot {
-        let rootValues = try root.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
-        guard rootValues.isDirectory == true, rootValues.isSymbolicLink != true else {
-            throw PatchEngineStateError.invalidRecord
-        }
-        let preferences = defaults.dictionaryRepresentation()
-        var rows: [CatalogRecoveryMetadata] = []
-        var inventoryError: String?
-        do {
-            let url = root.appendingPathComponent(".catalog-recovery.plist")
-            if FileManager.default.fileExists(atPath: url.path) {
-                let attributes = try FileManager.default.attributesOfItem(atPath: url.path)
-                guard attributes[.type] as? FileAttributeType == .typeRegular,
-                      ((attributes[.size] as? NSNumber)?.intValue ?? Int.max) <= 2 * 1024 * 1024 else {
-                    throw PatchEngineStateError.invalidRecord
-                }
-                rows = try PropertyListDecoder().decode([CatalogRecoveryMetadata].self, from: Data(contentsOf: url))
-                guard rows.count <= 10_000, Set(rows.map(\.projectID)).count == rows.count else {
-                    throw PatchEngineStateError.invalidRecord
-                }
-            }
-        } catch {
-            rows = []
-            inventoryError = "Không đọc được tên bản khôi phục. Lịch sử và bản sao lưu vẫn được giữ nguyên."
-        }
-        var ids = Set(rows.map(\.projectID))
-        for directory in [root, root.appendingPathComponent(".engine-applications", isDirectory: true)] {
-            try Task.checkCancellation()
-            guard FileManager.default.fileExists(atPath: directory.path) else { continue }
-            let values = try directory.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
-            guard values.isDirectory == true, values.isSymbolicLink != true else { throw PatchEngineStateError.invalidRecord }
-            for url in try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil) {
-                if let id = UUID(uuidString: url.deletingPathExtension().lastPathComponent) { ids.insert(id) }
-            }
-        }
-        for (key, value) in preferences where key.hasPrefix("patch_applied_") && key.hasSuffix("_projectID") {
-            if let text = value as? String, let id = UUID(uuidString: text) { ids.insert(id) }
-        }
-        let store = PatchEngineApplicationStore(backupRoot: root)
-        var states: [UUID: PatchApplicationState] = [:], bindings: [UUID: String] = [:]
-        func readProject(_ id: UUID) throws {
-            try Task.checkCancellation()
-            do {
-                let record = try store.read(id)
-                let journal = PatchTransaction.latestRecordedApplicationState(projectID: id, backupRoot: root)
-                states[id] = PatchEngineApplicationStore.reconcile(record: record, journal: journal,
-                    legacyAirLift: preferences["airlift.applied." + id.uuidString] as? Bool ?? false)
-                let journalID = PatchTransaction.latestReceipt(projectID: id, backupRoot: root)?.id ?? record?.journalID
-                bindings[id] = id.uuidString + (journalID.map { ":journal:" + $0.uuidString }
-                    ?? ":operation:" + (record?.operationID.uuidString ?? "unknown-operation"))
-            } catch { states[id] = .recoveryRequired }
-        }
-        func projectID(_ target: CatalogPresentationTarget) -> UUID? {
-            [target.identity, target.legacyIdentity].compactMap {
-                (preferences["patch_applied_" + $0 + "_projectID"] as? String).flatMap(UUID.init(uuidString:))
-            }.first
-        }
-        let priorityIDs = Set(targets.compactMap(projectID))
-        for id in priorityIDs { try readProject(id) }
-        let metadata = Dictionary(uniqueKeysWithValues: rows.map { ($0.projectID, $0) })
-        func requested(_ id: UUID, identity: String?, row: CatalogRecoveryMetadata?) -> Bool? {
-            let binding = bindings[id] ?? id.uuidString + ":operation:unknown-operation"
-            let legacyBinding = row?.requestedBinding ?? binding
-            var candidates: [(Bool?, String?)] = [
-                (overrides.projectValues[id], overrides.projectBindings[id]),
-                (preferences["patch_requested_project_" + id.uuidString] as? Bool,
-                 preferences["patch_requested_project_binding_" + id.uuidString] as? String)
-            ]
-            if let identity {
-                candidates.append((overrides.catalogValues[identity], overrides.catalogBindings[identity]))
-                candidates.append((preferences["patch_requested_enabled_" + identity] as? Bool,
-                    preferences["patch_requested_binding_" + identity] as? String))
-            }
-            candidates.append((row?.requestedEnabled, row?.requestedBinding))
-            for (value, expected) in candidates where (expected ?? legacyBinding) == binding {
-                if let value { return value }
-            }
-            if let identity, !binding.hasSuffix(":unknown-operation"),
-               preferences["patch_applied_" + identity + "_disabledBinding"] as? String == binding { return false }
-            return nil
-        }
-        var cards: [String: CatalogFeaturePresentation] = [:]
-        for target in targets {
-            let identities = [target.identity, target.legacyIdentity]
-            let chosen = identities.first {
-                (preferences["patch_applied_" + $0 + "_projectID"] as? String).flatMap(UUID.init(uuidString:)) != nil
-            } ?? target.identity
-            let id = (preferences["patch_applied_" + chosen + "_projectID"] as? String).flatMap(UUID.init(uuidString:))
-            var state = id.flatMap { states[$0] }
-            if state == nil {
-                state = (preferences["patch_applied_" + chosen] as? Bool == true
-                    || preferences["patch_applied_" + chosen + "_recovery"] as? Bool == true) ? .recoveryRequired : .off
-            }
-            let row = id.flatMap { metadata[$0] }.flatMap { identities.contains($0.catalogIdentity) ? $0 : nil }
-            let enabled = state == .applied && id.map { requested($0, identity: row?.catalogIdentity ?? chosen, row: row) ?? true } == true
-            cards[target.key] = CatalogFeaturePresentation(state: state ?? .off, enabled: enabled)
-        }
-        // Show current switches before scanning old/unassociated history.
-        onCards(cards)
-        for id in ids.subtracting(priorityIDs) { try readProject(id) }
-        let inventory = ids.compactMap { id -> PatchRecoveryItem? in
-            guard let state = states[id], state.requiresRestore else { return nil }
-            let row = metadata[id]
-            let title = row.flatMap { $0.title.isEmpty ? nil : $0.title } ?? "Bản khôi phục \(id.uuidString.prefix(8))"
-            return PatchRecoveryItem(projectID: id, title: title, state: state,
-                requestedEnabled: state == .applied && (requested(id, identity: row?.catalogIdentity, row: row) ?? (row != nil)))
-        }.sorted { $0.projectID.uuidString < $1.projectID.uuidString }
-        return CatalogPresentationSnapshot(cards: cards, inventory: inventory, inventoryError: inventoryError)
-    }
-}
-// END CATALOG PRESENTATION SNAPSHOT
-
 @MainActor
 final class FeaturePatchService: ObservableObject {
-    let independentCatalogToggles = true
-
-    private func applyIndependentCatalogPatch(_ patch: PatchItem, auth: AuthManager) async throws {
-        guard auth.authState == .verified else { throw FeaturePatchError.notAuthenticated }
-        let revision = auth.authenticationRevision
-        try await withCatalogOperation(identity: "patch:\(patch.downloadIdentity)") {
-          try await withExclusivePatchOperation { operationID in
-            guard auth.authState == .verified, auth.authenticationRevision == revision else {
-                throw FeaturePatchError.notAuthenticated
-            }
-            self.updatePatchOperation(.download)
-            let file = try await self.downloadPatch(patch, auth: auth)
-            defer { try? FileManager.default.removeItem(at: file) }
-            self.updatePatchOperation(.decode)
-            var project = try await DirectPatchPreparation.run {
-                try PatchPackageCodec.decode(Data(contentsOf: file), password: nil).project
-            }
-            try self.validateCatalogPackageTargets(project, variant: patch.artifactVariant ?? "")
-            // Package IDs may be reused by uploads. A local activation has its
-            // own journal; Bundle IDs and relative paths stay exactly as supplied.
-            project.id = UUID()
-            project.isPrivate = true
-            self.updatePatchOperation(.target)
-            let roots: [String: URL]? = StorageEngineCoordinator.shared.isAirLiftActive ? nil
-                : try await DevicePatchService.prepareContainers(bundleIDs: project.allBundleIdentifiers)
-            self.updatePatchOperation(.access)
-            let access: PreparedPatchAccess?
-            if let roots { access = try await DevicePatchService.prepareAccess(roots: roots) }
-            else { access = nil }
-            defer { if let access { Task.detached(priority: .utility) { access.release() } } }
-            let generation = try await NetworkAccessGate.shared.requireAllowed()
-            try await AppIntegrityRuntime.shared.requireAllowed(force: true)
-            try Task.checkCancellation()
-            guard auth.authState == .verified, auth.authenticationRevision == revision else {
-                throw FeaturePatchError.notAuthenticated
-            }
-            try self.beginPatchCommit(.write)
-            let identity = self.patchStorageSlug(patch)
-            try self.saveRecoveryMetadata(projectID: project.id, title: patch.name, identity: identity)
-            self.catalogApplications.associate(project.id, with: identity)
-            self.setRequestedEnabled(false, identity: identity)
-            defer { self.applicationRevision &+= 1; self.refreshRecoveryItems() }
-            if StorageEngineCoordinator.shared.isAirLiftActive {
-                try await StorageEngineCoordinator.shared.applyPatchProjectInOperation(project,
-                    operationID: operationID, allowOverlappingTargets: true)
-            } else {
-                let payload = project
-                _ = try await DirectPatchExecutor.run(validation: {
-                    try NetworkAccessGate.shared.validateGeneration(generation)
-                    guard auth.authState == .verified, auth.authenticationRevision == revision else {
-                        throw FeaturePatchError.notAuthenticated
-                    }
-                }) {
-                    try IntegrityCommitBarrier.withCommit {
-                        try DevicePatchService.apply(project: payload, preparedContainers: roots,
-                            allowOverlappingTargets: true, preparedAccess: access)
-                    }
-                }
-            }
-            try NetworkAccessGate.shared.validateGeneration(generation)
-            guard auth.authState == .verified, auth.authenticationRevision == revision else {
-                throw FeaturePatchError.notAuthenticated
-            }
-            self.catalogApplications.markApplied(identity)
-            self.setRequestedEnabled(true, identity: identity)
-          }
-        }
-    }
     @Published var categories: [PatchCategory] = []
     @Published var patchStepMessage: String = ""
     @Published var patches: [PatchItem] = []
     @Published var isLoading = false
     @Published private(set) var patchOperation: FeaturePatchOperationProgress?
     private var cancelCatalogOperation: (() -> Void)?
-    private var catalogOperationCancellation: FeaturePatchOperationCancellation?
 
     static let colorOptions: [NovaXFeatureOption] = [
         NovaXFeatureOption(value: 0, title: "Cầu vồng"),
@@ -691,16 +397,6 @@ final class FeaturePatchService: ObservableObject {
 
     private let baseURL = AppSecurityConfiguration.apiOrigin
 
-    private let pinnedSession: URLSession = {
-        let config = URLSessionConfiguration.ephemeral
-        config.httpShouldSetCookies = false
-        config.httpCookieAcceptPolicy = .never
-        config.timeoutIntervalForRequest = 15
-        return URLSession(configuration: config,
-                          delegate: CertPinningDelegate.shared,
-                          delegateQueue: nil)
-    }()
-
     private let cacheDir: URL = {
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
             ?? FileManager.default.temporaryDirectory
@@ -718,25 +414,25 @@ final class FeaturePatchService: ObservableObject {
     }()
 
     private let defaults = UserDefaults.standard
-    private let catalogApplications = CatalogPatchApplicationRegistry(defaults: .standard)
-    @Published private(set) var applicationRevision: UInt64 = 0
-    @Published private(set) var recoveryItems: [PatchRecoveryItem] = []
-    @Published private(set) var recoveryInventoryError: String?
-    @Published private(set) var patchOperationInProgress = false
-    @Published private(set) var cardPresentations: [String: CatalogFeaturePresentation] = [:]
-    @Published private(set) var presentationReady = false
-    private var presentationGeneration: UInt64 = 0
-    private var presentationRefreshTask: Task<Void, Never>?
-    private var pendingPatchOperations = 0
-    private var requestedStateOverrides: [String: Bool] = [:]
-    private var requestedProjectOverrides: [UUID: Bool] = [:]
-    private var requestedStateBindings: [String: String] = [:]
-    private var requestedProjectBindings: [UUID: String] = [:]
+    private var catalogApplications: CatalogPatchApplicationRegistry {
+        CatalogPatchApplicationRegistry(defaults: .standard, directory: try? PatchProjectLibrary.backupRootURL())
+    }
+    @Published private(set) var applicationRevision: UInt64 = 0 {
+        didSet {
+            displayRefreshRevision &+= 1
+            displayStates = [:]
+        }
+    }
+    private struct DisplayState: Sendable {
+        let state: PatchApplicationState
+        let pendingRestore: Bool
+    }
+    @Published private var displayStates: [String: DisplayState] = [:]
+    private var displayRefreshRevision: UInt64 = 0
     private var catalogSyncRevision: UInt64 = 0
-    // Only a successful authenticated sync proves that a variant was retired.
-    // Cached display metadata must never adopt another variant's live backup.
-    private var verifiedCatalogVariantsByPatchID: [Int: Set<String>] = [:]
-    private var verifiedCatalogAuthRevision: UInt64?
+    private var catalogAuthenticationRevision: UInt64?
+    private var catalogSyncTask: (id: UUID, authenticationRevision: UInt64, task: Task<Void, Never>)?
+    private var categoryImageTask: Task<Void, Never>?
     private var nativeSessionToken = ""
     private var nativeSessionExpiresAt: Date?
     private var nativeSessionKey = ""
@@ -745,10 +441,6 @@ final class FeaturePatchService: ObservableObject {
     // MARK: - Patch & Category Image Memory & Disk Cache
     @Published private(set) var categoryImageCache: [Int: UIImage] = [:]
     @Published private(set) var patchImageCache: [Int: UIImage] = [:]
-    private var catalogImageTask: Task<Void, Never>?
-    private var imageWarmTask: Task<Void, Never>?
-    private var patchImageSources: [Int: String] = [:]
-    private var categoryImageSources: [Int: String] = [:]
 
     private let patchImagesDir: URL = {
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
@@ -788,9 +480,8 @@ final class FeaturePatchService: ObservableObject {
             }
         }
         try? FileManager.default.removeItem(at: metadataCacheURL)
-        let staging = FileManager.default.temporaryDirectory.appendingPathComponent("AstraProtectedStaging", isDirectory: true)
+        let staging = FileManager.default.temporaryDirectory.appendingPathComponent("NovaXProtectedStaging", isDirectory: true)
         try? FileManager.default.removeItem(at: staging)
-        refreshRecoveryItems()
     }
 
     private func loadCachedMetadata() {
@@ -863,87 +554,145 @@ final class FeaturePatchService: ObservableObject {
     // MARK: - Sync
 
     func syncFromServer(auth: AuthManager) async {
-        catalogImageTask?.cancel()
-        catalogImageTask = nil
         guard auth.authState == .verified else {
-            verifiedCatalogVariantsByPatchID = [:]
-            verifiedCatalogAuthRevision = nil
             print("[FeaturePatch] sync blocked: not authenticated")
             return
         }
 
+        let authenticationRevision = auth.authenticationRevision
+        if let current = catalogSyncTask, current.authenticationRevision == authenticationRevision {
+            await current.task.value
+            return
+        }
+        catalogSyncTask?.task.cancel()
+        let id = UUID()
+        let task = Task { @MainActor in
+            guard !Task.isCancelled, auth.authState == .verified,
+                  auth.authenticationRevision == authenticationRevision else { return }
+            await self.performCatalogSync(auth: auth)
+        }
+        catalogSyncTask = (id, authenticationRevision, task)
+        await task.value
+        if catalogSyncTask?.id == id { catalogSyncTask = nil }
+    }
+
+    /// Clear only in-memory catalog context. Transaction associations and the
+    /// backups needed to restore a previously applied patch remain untouched.
+    func invalidateCatalog() {
+        catalogSyncRevision &+= 1
+        catalogSyncTask?.task.cancel()
+        catalogSyncTask = nil
+        categoryImageTask?.cancel()
+        categoryImageTask = nil
+        catalogAuthenticationRevision = nil
+        categories = []; patches = []
+        categoryImageCache = [:]
+        patchImageCache = [:]
+        displayRefreshRevision &+= 1
+        displayStates = [:]
+        catalogError = nil
+        isLoading = false
+    }
+
+    /// Preparation is scoped to targets from this license's successful catalog.
+    /// Empty and unavailable catalogs have different meanings at the access gate.
+    func preparationTargets(auth: AuthManager) async throws -> [String] {
+        guard auth.authState == .verified else { throw FeaturePatchError.notAuthenticated }
+        let revision = auth.authenticationRevision
+        if let catalog = try? await ProtectedDownloadService.shared.fetchForgeCatalog(auth: auth),
+           let bundleID = catalog["bundle_id"] as? String,
+           AppSecurityConfiguration.isValidProtectedBundleID(bundleID) {
+            try Task.checkCancellation()
+            guard auth.authState == .verified, auth.authenticationRevision == revision else {
+                throw FeaturePatchError.notAuthenticated
+            }
+            return [bundleID]
+        }
+        if catalogAuthenticationRevision != revision || catalogError != nil {
+            await syncFromServer(auth: auth)
+        }
+        try Task.checkCancellation()
+        guard auth.authState == .verified, auth.authenticationRevision == revision else {
+            throw FeaturePatchError.notAuthenticated
+        }
+        guard catalogAuthenticationRevision == revision, catalogError == nil else {
+            throw NovaXControlError.message(catalogError
+                ?? "Chưa tải được danh mục đã xác thực để chuẩn bị ứng dụng đích. Hãy kiểm tra kết nối rồi thử lại.")
+        }
+        return Array(Set(try patches.map { patch in
+            guard let variant = patch.artifactVariant,
+                  let bundleID = AppSecurityConfiguration.protectedBundleID(forVariant: variant) else {
+                throw ProtectedDownloadError.invalidResponse
+            }
+            return bundleID
+        })).sorted()
+    }
+
+    private func performCatalogSync(auth: AuthManager) async {
+
         let authRevision = auth.authenticationRevision
         catalogSyncRevision &+= 1
         let syncRevision = catalogSyncRevision
-        verifiedCatalogVariantsByPatchID = [:]
-        verifiedCatalogAuthRevision = nil
         isLoading = true
         catalogError = nil
         defer { if catalogSyncRevision == syncRevision { isLoading = false } }
 
         do {
             let data = try await ProtectedDownloadService.shared.sync(auth: auth)
-            guard auth.authState == .verified, auth.authenticationRevision == authRevision,
+            guard !Task.isCancelled, auth.authState == .verified, auth.authenticationRevision == authRevision,
                   catalogSyncRevision == syncRevision else {
                 throw FeaturePatchError.notAuthenticated
             }
-            let response = try await Task.detached(priority: .userInitiated) {
-                try JSONDecoder().decode(PatchSyncResponse.self, from: data)
-            }.value
-            guard !Task.isCancelled, auth.authState == .verified, auth.authenticationRevision == authRevision,
-                  catalogSyncRevision == syncRevision else { throw CancellationError() }
+            let response = try JSONDecoder().decode(PatchSyncResponse.self, from: data)
             guard response.success else {
-                print("[FeaturePatch] sync: server returned success=false")
-                return
+                throw ProtectedDownloadError.invalidResponse
             }
 
-            guard response.patches.allSatisfy({ $0.artifactID != nil && $0.password == nil && $0.fileUrl.isEmpty }) else {
+            guard response.patches.allSatisfy({
+                $0.artifactID != nil && $0.password == nil && $0.fileUrl.isEmpty
+                    && AppSecurityConfiguration.protectedBundleID(forVariant: $0.artifactVariant ?? "") != nil
+            }) else {
                 throw ProtectedDownloadError.invalidResponse
             }
 
             // Preserve old slug associations before adopting renamed metadata.
             for previous in patches { _ = patchStorageSlug(previous) }
+            for incoming in response.patches { _ = patchStorageSlug(incoming) }
             categories = response.categories
             patches = response.patches
-            let patchIDs = Set(response.patches.map(\.id)), categoryIDs = Set(response.categories.map(\.id))
-            if patchImageCache.keys.contains(where: { !patchIDs.contains($0) }) {
-                patchImageCache = patchImageCache.filter { patchIDs.contains($0.key) }
-            }
-            if categoryImageCache.keys.contains(where: { !categoryIDs.contains($0) }) {
-                categoryImageCache = categoryImageCache.filter { categoryIDs.contains($0.key) }
-            }
-            patchImageSources = patchImageSources.filter { patchIDs.contains($0.key) }
-            categoryImageSources = categoryImageSources.filter { categoryIDs.contains($0.key) }
-            verifiedCatalogVariantsByPatchID = Dictionary(grouping: response.patches, by: \.id)
-                .mapValues { Set($0.compactMap(\.artifactVariant)) }
-            verifiedCatalogAuthRevision = authRevision
-            refreshRecoveryItems()
-            preloadCategoryImages()
-            for patch in patches { _ = cachedImage(for: patch) }
+            catalogAuthenticationRevision = authRevision
+            // Publish the catalog before scheduling its snapshot. A view task
+            // started during login must never replace new states with an old
+            // or empty catalog snapshot and leave the controls waiting forever.
+            applicationRevision &+= 1
+            await refreshDisplayStates(for: response.patches)
+            guard !Task.isCancelled, auth.authState == .verified,
+                  auth.authenticationRevision == authRevision, catalogSyncRevision == syncRevision else { return }
             print("[FeaturePatch] sync OK: \(categories.count) categories, \(patches.count) patches")
 
-            // Decorative images must not delay authenticated catalog operations.
-            catalogImageTask = Task { @MainActor [weak self, weak auth] in
-                for patch in response.patches {
-                    guard let self, let auth, !Task.isCancelled,
-                          auth.authState == .verified, auth.authenticationRevision == authRevision,
-                          self.catalogSyncRevision == syncRevision else { return }
-                    await self.downloadPatchImageIfNeeded(patch, force: true)
-                }
+            // Images are decorative and must not delay authenticated target
+            // preparation. Their work is canceled when this catalog is replaced.
+            categoryImageTask?.cancel()
+            categoryImageTask = Task { @MainActor [weak self, weak auth] in
                 for category in response.categories {
                     guard let self, let auth, !Task.isCancelled,
                           auth.authState == .verified, auth.authenticationRevision == authRevision,
                           self.catalogSyncRevision == syncRevision else { return }
                     await self.downloadCategoryImageIfNeeded(category)
                 }
+                for patch in response.patches {
+                    guard let self, let auth, !Task.isCancelled,
+                          auth.authState == .verified, auth.authenticationRevision == authRevision,
+                          self.catalogSyncRevision == syncRevision else { return }
+                    await self.downloadPatchImageIfNeeded(patch)
+                }
             }
         } catch {
-            guard auth.authenticationRevision == authRevision, catalogSyncRevision == syncRevision else { return }
+            guard !Task.isCancelled, auth.authenticationRevision == authRevision, catalogSyncRevision == syncRevision else { return }
             categories = []; patches = []
-            verifiedCatalogVariantsByPatchID = [:]
-            verifiedCatalogAuthRevision = nil
-            catalogError = "Không thể tải danh sách chức năng. Vui lòng thử lại."
-            nativeStatusMessage = catalogError ?? "Không thể tải danh sách chức năng."
+            catalogAuthenticationRevision = nil
+            catalogError = error.localizedDescription
+            nativeStatusMessage = error.localizedDescription
             print("[FeaturePatch] protected catalog unavailable")
         }
     }
@@ -957,8 +706,7 @@ final class FeaturePatchService: ObservableObject {
 
         let data = try await ProtectedDownloadService.shared.download(patch, auth: auth)
         do {
-          return try await DirectPatchExecutor.run(validation: {}) {
-            var dir = FileManager.default.temporaryDirectory.appendingPathComponent("AstraProtectedStaging", isDirectory: true)
+            var dir = FileManager.default.temporaryDirectory.appendingPathComponent("NovaXProtectedStaging", isDirectory: true)
             try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true,
                 attributes: [.protectionKey: FileProtectionType.complete])
             var values = URLResourceValues(); values.isExcludedFromBackup = true
@@ -966,170 +714,72 @@ final class FeaturePatchService: ObservableObject {
             let file = dir.appendingPathComponent(UUID().uuidString + ".3105")
             try data.write(to: file, options: [.atomic, .completeFileProtection])
             return file
-          }
         } catch { throw PatchOperationError.wrap(error, at: .staging) }
     }
 
     // MARK: - Apply / Restore
 
-    func cancelPatchOperation(identity: String, operationID: UUID) {
-        guard let progress = patchOperation, progress.identity == identity, progress.id == operationID else { return }
-        cancelPatchOperation(operationID: operationID)
-    }
-
-    private func cancelPatchOperation(operationID: UUID) {
-        guard let progress = patchOperation, progress.id == operationID, progress.canCancel else { return }
-        cancelCatalogOperation?()
-    }
-
-    private func markPatchCancellationPending(operationID: UUID) {
-        guard var progress = patchOperation, progress.id == operationID, !progress.commitStarted else { return }
+    /// Cancel only before a file commit is admitted. Keeping this task alive
+    /// until the awaited worker actually returns also keeps its staging and gate.
+    func cancelPatchOperation(identity: String) {
+        guard var progress = patchOperation, progress.identity == identity, progress.canCancel else { return }
         progress.cancellationPending = true
         patchOperation = progress
+        cancelCatalogOperation?()
     }
 
     private func updatePatchOperation(_ stage: FeaturePatchOperationProgress.Stage) {
         guard var progress = patchOperation else { return }
         progress.stage = stage
-        progress.commitStarted = progress.commitStarted || stage.startsCommit
         patchOperation = progress
     }
 
-    private func beginPatchCommit(_ stage: FeaturePatchOperationProgress.Stage) throws {
-        try Task.checkCancellation()
-        try catalogOperationCancellation?.beginCommit()
-        updatePatchOperation(stage)
-    }
-
-    static func isPatchOperationCancellation(_ error: Error) -> Bool {
-        var cause = error
-        for _ in 0..<8 {
-            if cause is CancellationError || (cause as? URLError)?.code == .cancelled { return true }
-            guard let wrapped = cause as? PatchOperationError else { return false }
-            cause = wrapped.underlying
-        }
-        return false
-    }
-
-    private func withCatalogOperation<T>(identity: String,
-        operation: @escaping @MainActor () async throws -> T) async throws -> T {
+    private func withCatalogOperation<T: Sendable>(
+        _ patch: PatchItem, operation: @escaping @MainActor () async throws -> T
+    ) async throws -> T {
         guard patchOperation == nil else { throw FeaturePatchError.operationInProgress }
         try Task.checkCancellation()
         let id = UUID()
-        let cancellation = FeaturePatchOperationCancellation()
-        catalogOperationCancellation = cancellation
-        patchOperation = FeaturePatchOperationProgress(id: id, identity: identity, stage: .waiting)
-        beginPatchOperation()
-        // The service retains the worker through its cancellation closure.
-        // Its own defer, never a disappearing card, releases progress/busy state.
-        let worker = Task { @MainActor in
-            let slowNotice = Task { @MainActor [weak self] in
-                do { try await Task.sleep(nanoseconds: 15_000_000_000) } catch { return }
-                guard var progress = self?.patchOperation, progress.id == id else { return }
-                progress.isTakingLonger = true
-                self?.patchOperation = progress
+        patchOperation = FeaturePatchOperationProgress(id: id, identity: patch.downloadIdentity, stage: .waiting)
+        let task = Task { @MainActor in try await operation() }
+        cancelCatalogOperation = { task.cancel() }
+        defer {
+            if patchOperation?.id == id {
+                patchOperation = nil
+                cancelCatalogOperation = nil
             }
-            defer {
-                slowNotice.cancel()
-                cancellation.finish()
-                if self.patchOperation?.id == id {
-                    self.patchOperation = nil
-                    self.cancelCatalogOperation = nil
-                    self.catalogOperationCancellation = nil
-                }
-                self.endPatchOperation()
-            }
-            return try await operation()
         }
-        cancellation.install { worker.cancel() }
-        cancelCatalogOperation = { [weak self] in
-            if cancellation.request() { self?.markPatchCancellationPending(operationID: id) }
-        }
-        return try await withTaskCancellationHandler(operation: { try await worker.value }, onCancel: { [weak self] in
-            if cancellation.request() {
-                Task { @MainActor in self?.markPatchCancellationPending(operationID: id) }
-            }
-        })
+        return try await withTaskCancellationHandler(operation: { try await task.value },
+                                                    onCancel: { task.cancel() })
     }
 
-    func applyPatch(_ patch: PatchItem, auth: AuthManager,
-                    recoveryConfirmation: PatchRestoreConfirmation? = nil) async throws {
-        if independentCatalogToggles {
-            try await applyIndependentCatalogPatch(patch, auth: auth)
-            return
-        }
-        if let recoveryConfirmation, recoveryConfirmation.authRevision != auth.authenticationRevision {
-            throw PatchRestoreError.confirmationExpired
-        }
-        guard auth.authState == .verified else { throw FeaturePatchError.notAuthenticated }
-        // A failed OFF must remain a recovery state. Do not let a later ON tap
-        // adopt the old receipt merely because the current bytes happen to look
-        // applied; the existing restore review is the only path that can clear
-        // this binding safely.
-        try requirePatchEnableAllowed(patch, confirmation: recoveryConfirmation)
-        guard patchOperation == nil else { throw FeaturePatchError.operationInProgress }
-        let requestedIdentity = patchStorageSlug(patch)
-        setRequestedEnabled(false, identity: requestedIdentity)
-        let requestedAuthRevision = auth.authenticationRevision
-        do { try await withCatalogOperation(identity: "patch:\(patch.downloadIdentity)") {
-          try await withExclusivePatchOperation { operationID in
-            // A queued tap belongs to the session that requested it. Logging
-            // out and logging in again must not replay that tap under a new key.
-            guard auth.authState == .verified,
-                  auth.authenticationRevision == requestedAuthRevision else {
-                throw FeaturePatchError.notAuthenticated
+    func applyPatch(_ patch: PatchItem, auth: AuthManager) async throws {
+        try await withCatalogOperation(patch) {
+            try await withExclusivePatchOperation { operationID in
+                try await self.applyPatchInOperation(patch, auth: auth, operationID: operationID)
             }
-            try await self.applyPatchInOperation(patch, auth: auth, operationID: operationID,
-                                                  expectedRevision: requestedAuthRevision,
-                                                  recoveryConfirmation: recoveryConfirmation)
-          }
-        } } catch {
-            if !Self.isPatchOperationCancellation(error), !Task.isCancelled,
-               auth.authenticationRevision == requestedAuthRevision {
-                setRequestedEnabled(false, identity: requestedIdentity)
-            }
-            throw error
         }
     }
 
-    private func applyPatchInOperation(_ patch: PatchItem, auth: AuthManager, operationID: UUID,
-                                       expectedRevision: UInt64,
-                                       recoveryConfirmation: PatchRestoreConfirmation? = nil) async throws {
+    private func applyPatchInOperation(_ patch: PatchItem, auth: AuthManager, operationID: UUID) async throws {
         try await PatchFilesystemGate.shared.validate(operationID)
-        guard auth.authState == .verified, auth.authenticationRevision == expectedRevision else {
+        guard auth.authState == .verified else {
             throw FeaturePatchError.notAuthenticated
         }
 
-        let authRevision = expectedRevision
-        defer { applicationRevision &+= 1; refreshRecoveryItems() }
-        let slug = patchStorageSlug(patch)
-        let previousProjectID = catalogApplications.projectID(for: slug)
-        var associatedProjectID: UUID?
+        try requirePatchEnableAllowed(patch)
+        let authRevision = auth.authenticationRevision
+        defer { applicationRevision &+= 1 }
         var stage = PatchOperationStage.download
         updatePatchOperation(.download)
         do {
-            if patch.artifactVariant == "generic" {
-                stage = .target
-                updatePatchOperation(.target)
-                try requireCurrentCatalogForGeneric(patch, revision: authRevision)
-                stage = .download
-                updatePatchOperation(.download)
-            }
-            // Requested OFF and actual file state are separate. An ON retry
-            // must reuse a verified old receipt or safely restore it first;
-            // it must never capture patched bytes as a fresh baseline.
-            let activeIDs = try activeCatalogProjectIDs(for: slug)
-            guard activeIDs.count <= 1 else { throw PatchRestoreError.recoveryRequired }
-            let activeProjectID = activeIDs.first
-            if let recoveryConfirmation, recoveryConfirmation.projectID != activeProjectID {
-                throw PatchRestoreError.confirmationExpired
-            }
             print("[FeaturePatch] applying patch: \(patch.name) (slug: \(patch.slug))")
             // Remove only this catalog item's old reusable download from pre-v2.
             try? FileManager.default.removeItem(at: localPatchURL(patch))
             let cachedURL = try await downloadPatch(patch, auth: auth)
             defer { try? FileManager.default.removeItem(at: cachedURL) }
             guard auth.authState == .verified, auth.authenticationRevision == authRevision else { throw FeaturePatchError.notAuthenticated }
+            let slug = patchStorageSlug(patch)
             stage = .decode
             updatePatchOperation(.decode)
             let data = try Data(contentsOf: cachedURL)
@@ -1138,13 +788,9 @@ final class FeaturePatchService: ObservableObject {
             project.isPrivate = true
             stage = .target
             updatePatchOperation(.target)
-            try validateCatalogPackageTargets(project, variant: patch.artifactVariant ?? "")
-            let incomingState = StorageEngineCoordinator.shared.projectApplicationState(project.id)
-            guard incomingState == nil || incomingState == .off || project.id == activeProjectID else {
-                // Never adopt an unassociated journal or capture its patched
-                // bytes as a baseline. Offer its independent recovery receipt
-                // through an explicit review instead of stranding the toggle.
-                throw PatchRestoreError.unassociatedHistory(project.id)
+            guard AppSecurityConfiguration.permitsProtectedPackage(
+                variant: patch.artifactVariant ?? "", bundleIDs: project.allBundleIdentifiers) else {
+                throw ProtectedDownloadError.invalidResponse
             }
             stage = .access
             updatePatchOperation(.access)
@@ -1152,440 +798,99 @@ final class FeaturePatchService: ObservableObject {
             guard ExploitSupportPolicy.currentStorageMode != .unsupported else {
                 throw WorseQueryError.unsupportedOS(AppInfo.osBuild)
             }
-            let networkGeneration = try await NetworkAccessGate.shared.requireAllowed()
             try Task.checkCancellation()
-            try NetworkAccessGate.shared.validateGeneration(networkGeneration)
             guard auth.authState == .verified, auth.authenticationRevision == authRevision else { throw FeaturePatchError.notAuthenticated }
-            let useAirLift = StorageEngineCoordinator.shared.isAirLiftActive
-            let roots: [String: URL]?
-            if useAirLift {
-                roots = nil
-            } else {
-                stage = .target
-                updatePatchOperation(.target)
-                // MainActor service calls hop back to MainActor even when the
-                // View used Task.detached. Discover before entering the commit.
-                roots = try await DevicePatchService.prepareContainers(bundleIDs: project.allBundleIdentifiers)
-                stage = .access
-                updatePatchOperation(.access)
-                try Task.checkCancellation()
-                try NetworkAccessGate.shared.validateGeneration(networkGeneration)
-                guard auth.authState == .verified, auth.authenticationRevision == authRevision else {
-                    throw FeaturePatchError.notAuthenticated
-                }
+            stage = .target
+            updatePatchOperation(.target)
+            // MainActor service calls hop back to MainActor even when the
+            // View used Task.detached. Discover before entering the commit.
+            let roots = try await DevicePatchService.prepareContainers(bundleIDs: project.allBundleIdentifiers)
+            stage = .access
+            updatePatchOperation(.access)
+            try Task.checkCancellation()
+            guard auth.authState == .verified, auth.authenticationRevision == authRevision else {
+                throw FeaturePatchError.notAuthenticated
             }
+            // Container discovery may be slow; acquire a fresh network lease
+            // only after it completes, immediately before admitting writes.
+            let networkGeneration = try await NetworkAccessGate.shared.requireAllowed()
             try await AppIntegrityRuntime.shared.requireAllowed(force:true)
             try Task.checkCancellation()
             try NetworkAccessGate.shared.validateGeneration(networkGeneration)
             guard auth.authState == .verified, auth.authenticationRevision == authRevision else { throw FeaturePatchError.notAuthenticated }
-            if let activeProjectID {
-                if recoveryConfirmation == nil, project.id == activeProjectID,
-                   let oldReceipt = try restoreReceipt(activeProjectID) {
-                    let commitProject = project
-                    let state = try await DirectPatchExecutor.run(validation: {
-                        try NetworkAccessGate.shared.validateGeneration(networkGeneration)
-                        guard auth.authState == .verified, auth.authenticationRevision == authRevision else {
-                            throw FeaturePatchError.notAuthenticated
-                        }
-                    }) {
-                        try DevicePatchService.inspectExistingApplication(receipt: oldReceipt, project: commitProject,
-                                                                           preparedContainers: roots)
-                    }
-                    if state == .applied {
-                        try Task.checkCancellation()
-                        try NetworkAccessGate.shared.validateGeneration(networkGeneration)
-                        guard auth.authState == .verified, auth.authenticationRevision == authRevision else {
-                            throw FeaturePatchError.notAuthenticated
-                        }
-                        // Exact journal/payload/target verification succeeded.
-                        // Re-enable intent while retaining the ORIGINAL receipt.
-                        try saveRecoveryMetadata(projectID: activeProjectID, title: patch.name, identity: slug)
-                        catalogApplications.associate(activeProjectID, with: slug)
-                        catalogApplications.markApplied(slug)
-                        setRequestedEnabled(true, identity: slug)
-                        return
-                    }
-                }
-                // A different revision or incomplete previous application needs
-                // a clean recovery first, under this SAME exclusive operation.
-                // Changed targets still require an explicit fresh review in the
-                // recovery UI; this retry never invents force permission.
-                do {
-                    try await restoreProjectInOperation(activeProjectID, auth: auth, revision: authRevision,
-                        operationID: operationID, confirmation: recoveryConfirmation)
-                } catch {
-                    if Self.isPatchOperationCancellation(error) { throw error }
-                    throw PatchRestoreError.retryNeedsRecovery(error.localizedDescription)
-                }
-                try Task.checkCancellation()
-                try NetworkAccessGate.shared.validateGeneration(networkGeneration)
-                guard auth.authState == .verified, auth.authenticationRevision == authRevision else {
-                    throw FeaturePatchError.notAuthenticated
-                }
-            }
-            try Task.checkCancellation()
             stage = .write
-            try beginPatchCommit(.write)
+            updatePatchOperation(.write)
             // Store the verified project association before writing so an app
             // interruption cannot leave a journal that the OFF switch ignores.
-            try saveRecoveryMetadata(projectID: project.id, title: patch.name, identity: slug)
-            catalogApplications.associate(project.id, with: slug)
-            associatedProjectID = project.id
-            if useAirLift {
-                try await StorageEngineCoordinator.shared.applyPatchProjectInOperation(project, operationID: operationID)
-            } else {
-                let receipt = DevicePatchService.latestReceipt(projectID: project.id)
-                if receipt != nil { catalogApplications.markRecoveryRequired(slug) }
-                let commitProject = project
-                try await DirectPatchExecutor.run(validation: {
-                    try NetworkAccessGate.shared.validateGeneration(networkGeneration)
-                    guard auth.authState == .verified, auth.authenticationRevision == authRevision else { throw FeaturePatchError.notAuthenticated }
-                }) {
-                    if let receipt {
-                        guard try DevicePatchService.inspectExistingApplication(receipt: receipt, project: commitProject, preparedContainers: roots) == .applied else {
-                            throw PatchRestoreError.recoveryRequired
-                        }
-                    } else {
-                        _ = try IntegrityCommitBarrier.withCommit { try DevicePatchService.apply(project: commitProject, preparedContainers: roots) }
-                    }
-                }
+            try catalogApplications.associateDurably(project.id, with: slug)
+            try retainRecoveryDescriptor(patch, projectID: project.id)
+            let receipt = DevicePatchService.latestReceipt(projectID: project.id)
+            if receipt != nil { catalogApplications.markRecoveryRequired(slug) }
+            let commitProject = project
+            try await DirectPatchExecutor.run(validation: {
                 try NetworkAccessGate.shared.validateGeneration(networkGeneration)
                 guard auth.authState == .verified, auth.authenticationRevision == authRevision else { throw FeaturePatchError.notAuthenticated }
-            }
-            catalogApplications.markApplied(slug)
-            setRequestedEnabled(true, identity: slug)
-            print("[FeaturePatch] protected patch applied successfully")
-        } catch {
-            if let associatedProjectID {
-                let state = StorageEngineCoordinator.shared.projectApplicationState(associatedProjectID)
-                if state == nil || state == .off {
-                    // Nothing active was committed. Restore the old OFF/history
-                    // association. Never erase an active or uncertain new journal.
-                    catalogApplications.clear(slug)
-                    if let previousProjectID { catalogApplications.associate(previousProjectID, with: slug) }
+            }) {
+                if let receipt {
+                    guard try DevicePatchService.inspectExistingApplication(receipt: receipt, project: commitProject, preparedContainers: roots) == .applied else {
+                        throw PatchRestoreError.recoveryRequired
+                    }
                 } else {
-                    catalogApplications.markRecoveryRequired(slug)
+                    _ = try IntegrityCommitBarrier.withCommit { try DevicePatchService.apply(project: commitProject, preparedContainers: roots, allowOverlap: true) }
                 }
             }
+            guard auth.authState == .verified, auth.authenticationRevision == authRevision else { throw FeaturePatchError.notAuthenticated }
+            catalogApplications.markApplied(slug)
+            print("[FeaturePatch] protected patch applied successfully")
+        } catch {
             let failure = PatchOperationError.wrap(error, at: stage)
             log("feature apply failed stage=\(failure.stage.rawValue), error=\(String(reflecting: type(of: failure.underlying)))")
             throw failure
         }
     }
 
-    /// Package rules own their application targets. Catalog variants describe
-    /// publication metadata and never replace or constrain a package Bundle ID.
-    private func validateCatalogPackageTargets(_ project: PatchProject, variant: String) throws {
-        guard AppSecurityConfiguration.supportsProtectedArtifact(variant: variant, kind: "package"),
-              !project.rules.isEmpty,
-              !project.allBundleIdentifiers.isEmpty else {
-            throw ProtectedDownloadError.invalidResponse
-        }
-        let bundleIDs = project.allBundleIdentifiers
-        var declared = Set<String>()
-        for bundleID in project.bundleIdentifiers {
-            guard try PatchPathValidator.canonicalBundleIdentifier(bundleID) == bundleID,
-                  declared.insert(bundleID).inserted else {
-                throw ProtectedDownloadError.invalidResponse
+    func restorePatch(_ patch: PatchItem, auth: AuthManager) async throws {
+        try await withCatalogOperation(patch) {
+            try await withExclusivePatchOperation { operationID in
+                try await self.restorePatchInOperation(patch, auth: auth, operationID: operationID)
             }
         }
-        for bundleID in bundleIDs {
-            guard try PatchPathValidator.canonicalBundleIdentifier(bundleID) == bundleID else {
-                throw ProtectedDownloadError.invalidResponse
-            }
-        }
-        let targets = project.rules.map { ($0.bundleID, $0.relativePath, $0.containerKind) }
-            + project.directories.map { ($0.bundleID, $0.relativePath, $0.containerKind) }
-        var targetKeys = Set<String>()
-        for (bundleID, path, _) in targets {
-            guard (declared.isEmpty || declared.contains(bundleID)),
-                  try PatchPathValidator.canonicalRelativePath(path) == path,
-                  targetKeys.insert(bundleID + "\0" + path).inserted else {
-                throw ProtectedDownloadError.invalidResponse
-            }
-        }
-        guard bundleIDs.count <= 256, project.bundleIdentifiers.count <= 256,
-              project.rules.count <= 256, project.directories.count <= 256,
-              targets.allSatisfy({ $0.2 == nil || $0.2 == "application" }) else {
-            throw ProtectedDownloadError.invalidResponse
-        }
     }
 
-    func inspectPatchRestore(_ patch: PatchItem, auth: AuthManager) async throws -> PatchRestoreConfirmation {
-        try await withAuthenticatedPatchOperation(auth: auth, identity: "patch:\(patch.downloadIdentity)") { operationID, revision in
-            try self.requireCurrentCatalogForGeneric(patch, revision: revision)
-            let projectID = try self.catalogProjectID(patch)
-            return try await self.inspectProjectRestore(projectID, auth: auth, revision: revision, operationID: operationID)
-        }
-    }
-
-    func inspectRecoveryRestore(_ item: PatchRecoveryItem, auth: AuthManager) async throws -> PatchRestoreConfirmation {
-        try await withAuthenticatedPatchOperation(auth: auth, identity: "recovery:\(item.projectID.uuidString)") { operationID, revision in
-            try await self.inspectProjectRestore(item.projectID, auth: auth, revision: revision, operationID: operationID)
-        }
-    }
-
-    func restorePatch(_ patch: PatchItem, auth: AuthManager, confirmation: PatchRestoreConfirmation? = nil) async throws {
-        if independentCatalogToggles && StorageEngineCoordinator.shared.isAirLiftActive {
-            guard auth.authState == .verified, patchOperation == nil else { throw FeaturePatchError.notAuthenticated }
-            // The current AirLift ABI can write but cannot remove a remote
-            // target or read it back for a trustworthy baseline. Never publish
-            // a false OFF state while the injected bytes are still present.
-            setRequestedEnabled(true, identity: patchStorageSlug(patch))
-            throw PatchRestoreError.airLiftRestoreUnsupported
-        }
-        if let confirmation, confirmation.authRevision != auth.authenticationRevision {
-            throw PatchRestoreError.confirmationExpired
-        }
-        guard patchOperation == nil else { throw FeaturePatchError.operationInProgress }
-        setRequestedEnabled(false, identity: patchStorageSlug(patch))
-        try await withAuthenticatedPatchOperation(auth: auth, identity: "patch:\(patch.downloadIdentity)") { operationID, revision in
-            try await self.restorePatchInOperation(patch, auth: auth, operationID: operationID,
-                                                   expectedRevision: revision, confirmation: confirmation)
-        }
-    }
-
-    func restoreRecovery(_ item: PatchRecoveryItem, auth: AuthManager, confirmation: PatchRestoreConfirmation? = nil) async throws {
-        if let confirmation, confirmation.authRevision != auth.authenticationRevision {
-            throw PatchRestoreError.confirmationExpired
-        }
-        guard patchOperation == nil else { throw FeaturePatchError.operationInProgress }
-        setProjectRequestedEnabled(false, projectID: item.projectID)
-        try await withAuthenticatedPatchOperation(auth: auth, identity: "recovery:\(item.projectID.uuidString)") { operationID, revision in
-            try await self.restoreProjectInOperation(item.projectID, auth: auth, revision: revision,
-                                                     operationID: operationID, confirmation: confirmation)
-        }
-    }
-
-    private func withAuthenticatedPatchOperation<T>(auth: AuthManager, identity: String,
-        operation: @escaping @MainActor (UUID, UInt64) async throws -> T) async throws -> T {
-        guard auth.authState == .verified else { throw FeaturePatchError.notAuthenticated }
-        let revision = auth.authenticationRevision
-        return try await withCatalogOperation(identity: identity) {
+    /// Keep the restore API strict. An explicit OFF request can instead retain
+    /// recovery evidence and persist only the user's catalog toggle choice.
+    func disablePatch(_ patch: PatchItem, auth: AuthManager,
+                      allowChangedTargets: Bool = false) async throws -> PatchDisableOutcome {
+        try await withCatalogOperation(patch) {
           try await withExclusivePatchOperation { operationID in
-            guard auth.authState == .verified, auth.authenticationRevision == revision else {
-                throw FeaturePatchError.notAuthenticated
+            guard auth.authState == .verified else { throw FeaturePatchError.notAuthenticated }
+            let authRevision = auth.authenticationRevision
+            do {
+                try await self.restorePatchInOperation(patch, auth: auth, operationID: operationID,
+                    allowChangedTargets: allowChangedTargets)
+                return .restored
+            } catch {
+                try Task.checkCancellation()
+                if error is CancellationError || (error as? URLError)?.code == .cancelled { throw error }
+                guard auth.authState == .verified, auth.authenticationRevision == authRevision else {
+                    throw FeaturePatchError.notAuthenticated
+                }
+                if case FeaturePatchError.notAuthenticated = error { throw error }
+                let failure = error as NSError
+                log("feature disable pending recovery: type=\(String(reflecting: type(of: error))) domain=\(failure.domain) code=\(failure.code)")
+                let slug = self.patchStorageSlug(patch)
+                self.catalogApplications.markDisabledWithoutRestore(slug, binding: self.patchDisableBinding(for: slug))
+                self.applicationRevision &+= 1
+                return .disabledWithoutRestore
             }
-            return try await operation(operationID, revision)
           }
         }
     }
 
-    private func catalogProjectID(_ patch: PatchItem) throws -> UUID {
-        let slug = patchStorageSlug(patch)
-        let activeIDs = try activeCatalogProjectIDs(for: slug)
-        guard activeIDs.count <= 1 else { throw PatchRestoreError.recoveryRequired }
-        if let activeID = activeIDs.first { return activeID }
-        if let projectID = catalogApplications.projectID(for: slug) { return projectID }
-        // Legacy packages are only a lookup hint, never an alternate baseline.
-        let destination = patchProjectsDir.appendingPathComponent(slug + ".3105")
-        if let data = try? Data(contentsOf: destination), let summary = try? PatchPackageCodec.inspect(data) {
-            return summary.packageID
-        }
-        throw PatchRestoreError.missingReceipt
-    }
-
-    private func activeCatalogProjectIDs(for identity: String) throws -> Set<UUID> {
-        if independentCatalogToggles {
-            guard let id = catalogApplications.projectID(for: identity),
-                  StorageEngineCoordinator.shared.projectApplicationState(id)?.requiresRestore == true else { return [] }
-            return [id]
-        }
-        let identities = catalogLookupIdentities(for: identity)
-        let preferred = Set(identities.compactMap { catalogApplications.projectID(for: $0) })
-        var candidates = Set(try readRecoveryMetadata().filter {
-            identities.contains($0.catalogIdentity)
-        }.map(\.projectID))
-        candidates.formUnion(preferred)
-        return Set(candidates.filter { projectID in
-            if let state = StorageEngineCoordinator.shared.projectApplicationState(projectID) {
-                return state.requiresRestore
-            }
-            // A stale ON preference with missing history is uncertainty. A
-            // metadata-only entry before any journal, however, is not an ON.
-            return preferred.contains(projectID) && identities.contains { candidate in
-                catalogApplications.projectID(for: candidate) == projectID &&
-                    catalogApplications.state(for: candidate, recordedState: { _ in nil }).requiresRestore
-            }
-        })
-    }
-
-    /// A generic publication may replace one old application variant under the
-    /// same catalog ID. Read its retired aliases without moving journals or
-    /// choosing among competing active projects. Published siblings stay apart.
-    private func catalogLookupIdentities(for identity: String) -> Set<String> {
-        let parts = identity.split(separator: "_", maxSplits: 2, omittingEmptySubsequences: false)
-        guard parts.count == 3, parts[0] == "catalog", parts[2] == "generic",
-              let patchID = Int(parts[1]), String(patchID) == parts[1],
-              let published = verifiedCatalogVariantsByPatchID[patchID], published.contains("generic") else {
-            return [identity]
-        }
-        var result: Set<String> = [identity]
-        for variant in ["ffth", "ffmax", "capcut"] where !published.contains(variant) {
-            result.insert("catalog_\(patchID)_" + variant)
-        }
-        return result
-    }
-
-    private func requireCurrentCatalogForGeneric(_ patch: PatchItem, revision: UInt64) throws {
-        guard patch.artifactVariant == "generic" else { return }
-        guard verifiedCatalogAuthRevision == revision,
-              verifiedCatalogVariantsByPatchID[patch.id]?.contains("generic") == true else {
-            throw ProtectedDownloadError.invalidResponse
-        }
-    }
-
-    private func requirePatchEnableAllowed(_ patch: PatchItem,
-                                           confirmation: PatchRestoreConfirmation? = nil) throws {
-        // The existing review sheet is the explicit recovery authorization for
-        // a pending OFF; later code still binds its receipt, snapshot and auth
-        // revision before any write.
-        if confirmation != nil { return }
-        let identity = patchStorageSlug(patch)
-        let activeIDs = try activeCatalogProjectIDs(for: identity)
-        guard activeIDs.count <= 1 else { throw PatchRestoreError.recoveryRequired }
-        guard let projectID = activeIDs.first else { return }
-        let state = StorageEngineCoordinator.shared.projectApplicationState(projectID)
-        if state == .recoveryRequired {
-            throw PatchRestoreError.disabledPendingRestore
-        }
-        guard state == .applied else { return }
-        let metadata = try? readRecoveryMetadata().first {
-            catalogLookupIdentities(for: identity).contains($0.catalogIdentity) && $0.projectID == projectID
-        }
-        if requestedStateValue(projectID: projectID, identity: metadata?.catalogIdentity ?? identity,
-                               metadata: metadata) == false {
-            throw PatchRestoreError.disabledPendingRestore
-        }
-    }
-
-    private func restorePatchInOperation(_ patch: PatchItem, auth: AuthManager, operationID: UUID,
-                                         expectedRevision: UInt64,
-                                         confirmation: PatchRestoreConfirmation? = nil) async throws {
-        try requireCurrentCatalogForGeneric(patch, revision: expectedRevision)
-        let projectID = try catalogProjectID(patch)
-        try await restoreProjectInOperation(projectID, auth: auth, revision: expectedRevision,
-                                            operationID: operationID, confirmation: confirmation)
-    }
-
-    private func restoreReceipt(_ projectID: UUID) throws -> PatchTransactionReceipt? {
-        let receipt = DevicePatchService.latestReceipt(projectID: projectID)
-        let record = try StorageEngineCoordinator.shared.applicationStore().read(projectID)
-        let journalState = DevicePatchService.recordedApplicationState(projectID: projectID)
-        try PatchEngineApplicationStore.requireDirectRestore(record: record, receiptID: receipt?.id,
-            journal: journalState, legacyAirLift: defaults.bool(forKey: "airlift.applied.\(projectID.uuidString)"))
-        guard !StorageEngineCoordinator.shared.isAirLiftActive else {
-            throw PatchEngineStateError.restoreProviderUnavailable
-        }
-        guard receipt != nil || journalState == .off else { throw PatchRestoreError.missingReceipt }
-        return receipt
-    }
-
-    private func inspectProjectRestore(_ projectID: UUID, auth: AuthManager, revision: UInt64,
-                                        operationID: UUID) async throws -> PatchRestoreConfirmation {
-        try await PatchFilesystemGate.shared.validate(operationID)
-        updatePatchOperation(.target)
-        guard let receipt = try restoreReceipt(projectID) else { throw PatchRestoreError.missingReceipt }
-        updatePatchOperation(.access)
-        let networkGeneration = try await NetworkAccessGate.shared.requireAllowed()
-        try await AppIntegrityRuntime.shared.requireAllowed(force: true)
-        updatePatchOperation(.target)
-        let roots = try await DevicePatchService.prepareContainers(receipt: receipt)
-        let inspection = try await DirectPatchExecutor.run(validation: {
-            try NetworkAccessGate.shared.validateGeneration(networkGeneration)
-            guard auth.authState == .verified, auth.authenticationRevision == revision else {
-                throw FeaturePatchError.notAuthenticated
-            }
-        }) {
-            try DevicePatchService.inspectRestore(receipt: receipt, preparedContainers: roots)
-        }
-        try Task.checkCancellation()
-        try NetworkAccessGate.shared.validateGeneration(networkGeneration)
-        guard auth.authState == .verified, auth.authenticationRevision == revision else {
-            throw FeaturePatchError.notAuthenticated
-        }
-        guard let snapshot = inspection.currentStateSnapshot else { throw PatchRestoreError.confirmationExpired }
-        return PatchRestoreConfirmation(projectID: projectID, receiptID: receipt.id,
-            changedPaths: inspection.changedTargets.map(\.displayPath), authRevision: revision,
-            currentStateSnapshot: snapshot, inspectedAt: Date())
-    }
-
-    private func restoreProjectInOperation(_ projectID: UUID, auth: AuthManager, revision: UInt64,
-        operationID: UUID, confirmation: PatchRestoreConfirmation?) async throws {
-        try await PatchFilesystemGate.shared.validate(operationID)
-        guard auth.authState == .verified, auth.authenticationRevision == revision else {
-            throw FeaturePatchError.notAuthenticated
-        }
-        defer { applicationRevision &+= 1; refreshRecoveryItems() }
-        updatePatchOperation(.target)
-        let receipt = try restoreReceipt(projectID)
-        if let confirmation {
-            let age = Date().timeIntervalSince(confirmation.inspectedAt)
-            guard confirmation.projectID == projectID, confirmation.receiptID == receipt?.id,
-                  confirmation.authRevision == revision, age >= 0, age <= 300 else {
-                throw PatchRestoreError.confirmationExpired
-            }
-        }
-        updatePatchOperation(.access)
-        let networkGeneration = try await NetworkAccessGate.shared.requireAllowed()
-        try Task.checkCancellation()
-        try NetworkAccessGate.shared.validateGeneration(networkGeneration)
-        guard auth.authState == .verified, auth.authenticationRevision == revision else {
-            throw FeaturePatchError.notAuthenticated
-        }
-        if let receipt {
-            try await AppIntegrityRuntime.shared.requireAllowed(force: true)
-            updatePatchOperation(.target)
-            let roots = try await DevicePatchService.prepareContainers(receipt: receipt)
-            updatePatchOperation(.access)
-            let access = try await DevicePatchService.prepareAccess(roots: roots)
-            defer { Task.detached(priority: .utility) { access.release() } }
-            try Task.checkCancellation()
-            let allowChangedTargets = confirmation.map { !$0.changedPaths.isEmpty } ?? false
-            let expectedCurrentState = independentCatalogToggles ? nil : confirmation?.currentStateSnapshot
-            let preserveLater = independentCatalogToggles
-            try beginPatchCommit(.restore)
-            try await DirectPatchExecutor.run(validation: {
-                try NetworkAccessGate.shared.validateGeneration(networkGeneration)
-                guard auth.authState == .verified, auth.authenticationRevision == revision else {
-                    throw FeaturePatchError.notAuthenticated
-                }
-            }) {
-                try IntegrityCommitBarrier.withCommit {
-                    try DevicePatchService.restore(receipt: receipt, allowChangedTargets: preserveLater || allowChangedTargets,
-                        expectedCurrentState: expectedCurrentState, preparedContainers: roots,
-                        preserveLaterPatches: preserveLater, preparedAccess: access)
-                }
-            }
-        }
-        // Journal is already durably restored. Clearing presentation metadata is
-        // idempotent, and is never performed on a failed or uncertain restore.
-        clearRestoredAssociations(projectID)
-    }
-
-    private func beginPatchOperation() {
-        if independentCatalogToggles { suspendPresentationRefresh() }
-        pendingPatchOperations += 1
-        patchOperationInProgress = true
-    }
-
-    func recordPatchOffFailure(_ patch: PatchItem, requestedRevision: UInt64, auth: AuthManager) {
-        guard !Task.isCancelled, auth.authenticationRevision == requestedRevision else { return }
-        setRequestedEnabled(false, identity: patchStorageSlug(patch))
-    }
-
-    func recordRecoveryOffFailure(_ item: PatchRecoveryItem, requestedRevision: UInt64, auth: AuthManager) {
-        guard !Task.isCancelled, auth.authenticationRevision == requestedRevision else { return }
-        setProjectRequestedEnabled(false, projectID: item.projectID)
-    }
-
-    /// Requested UI state never owns actual ON/recovery state. Even when local
-    /// persistence is temporarily unavailable, keep the in-memory OFF request
-    /// visible while preserving every journal, association and backup.
-    /// A requested switch state belongs to one actual transaction. Prefer its
-    /// journal ID so repairing an auxiliary sidecar cannot undo an explicit OFF.
-    private func requestedBinding(projectID: UUID?) -> String {
-        guard let projectID else { return "unresolved" }
+    private func patchDisableBinding(for slug: String) -> String {
+        guard let projectID = catalogApplications.projectID(for: slug) else { return "unresolved" }
+        // A known journal is the stable direct-transaction identity. Repairing
+        // its auxiliary sidecar must not undo the user's explicit OFF choice.
         if let receipt = DevicePatchService.latestReceipt(projectID: projectID) {
             return projectID.uuidString + ":journal:" + receipt.id.uuidString
         }
@@ -1593,394 +898,232 @@ final class FeaturePatchService: ObservableObject {
         if let journalID = record?.journalID {
             return projectID.uuidString + ":journal:" + journalID.uuidString
         }
-        return projectID.uuidString + ":operation:" + (record?.operationID.uuidString ?? "unknown-operation")
+        let operationID = record?.operationID.uuidString ?? "unknown-operation"
+        return projectID.uuidString + ":operation:" + operationID
     }
 
-    private func requestedCatalogProjectID(_ identity: String) -> UUID? {
-        if let active = try? activeCatalogProjectIDs(for: identity), active.count == 1 {
-            return active.first
-        }
-        return catalogApplications.projectID(for: identity)
+    func isPatchDisabledPendingRestore(_ patch: PatchItem) -> Bool {
+        let slug = patchStorageSlug(patch)
+        return catalogApplications.isDisabledWithoutRestore(slug, binding: patchDisableBinding(for: slug))
+            && patchApplicationState(patch).requiresRestore
     }
 
-    private func setRequestedEnabled(_ enabled: Bool, identity: String) {
-        if independentCatalogToggles { updateDisplayedIntent(enabled, identity: identity) }
-        let projectID = requestedCatalogProjectID(identity)
-        let binding = requestedBinding(projectID: projectID)
-        requestedStateOverrides[identity] = enabled
-        requestedStateBindings[identity] = binding
-        defaults.set(enabled, forKey: "patch_requested_enabled_" + identity)
-        defaults.set(binding, forKey: "patch_requested_binding_" + identity)
-        if let projectID {
-            requestedProjectOverrides[projectID] = enabled
-            requestedProjectBindings[projectID] = binding
-            defaults.set(enabled, forKey: "patch_requested_project_" + projectID.uuidString)
-            defaults.set(binding, forKey: "patch_requested_project_binding_" + projectID.uuidString)
+    func isPatchToggleOn(_ patch: PatchItem) -> Bool {
+        patchApplicationState(patch).requiresRestore && !isPatchDisabledPendingRestore(patch)
+    }
+
+    private func requirePatchEnableAllowed(_ patch: PatchItem) throws {
+        // Check before downloading/associating a new release. The old journal
+        // remains the owner of its backup until file recovery actually succeeds.
+        if catalogApplications.hasPendingDisable(patchStorageSlug(patch)),
+           patchApplicationState(patch).requiresRestore {
+            throw PatchRestoreError.disabledPendingRestore
         }
-        do {
-            var rows = try readRecoveryMetadata()
-            let identities = catalogLookupIdentities(for: identity)
-            for index in rows.indices where
-                (!independentCatalogToggles || rows[index].projectID == projectID) &&
-                (rows[index].catalogIdentity == identity ||
-                 (projectID != nil && rows[index].projectID == projectID && identities.contains(rows[index].catalogIdentity))) {
-                // A catalog identity can retain old terminal transactions. Each
-                // row is bound to its own journal, never to another row's receipt.
-                let rowID = rows[index].projectID
-                let rowBinding = requestedBinding(projectID: rowID)
-                rows[index].requestedEnabled = enabled
-                rows[index].requestedBinding = rowBinding
-                requestedProjectOverrides[rowID] = enabled
-                requestedProjectBindings[rowID] = rowBinding
-                defaults.set(enabled, forKey: "patch_requested_project_" + rowID.uuidString)
-                defaults.set(rowBinding, forKey: "patch_requested_project_binding_" + rowID.uuidString)
+    }
+
+    private func restorePatchInOperation(_ patch: PatchItem, auth: AuthManager, operationID: UUID,
+                                         allowChangedTargets: Bool = false) async throws {
+        try await PatchFilesystemGate.shared.validate(operationID)
+        guard auth.authState == .verified else { throw FeaturePatchError.notAuthenticated }
+        updatePatchOperation(.access)
+        let authRevision = auth.authenticationRevision
+        defer { applicationRevision &+= 1 }
+        let slug = patchStorageSlug(patch)
+        let destURL = patchProjectsDir.appendingPathComponent("\(slug).3105")
+        var projectID = catalogApplications.projectID(for: slug)
+        if projectID == nil && FileManager.default.fileExists(atPath: destURL.path),
+           let data = try? Data(contentsOf: destURL),
+           let summary = try? PatchPackageCodec.inspect(data) {
+            projectID = summary.packageID
+        }
+
+        guard let validProjectID = projectID else { throw PatchRestoreError.missingReceipt }
+        let receipt = DevicePatchService.latestReceipt(projectID: validProjectID)
+        let record = try StorageEngineCoordinator.shared.applicationStore().read(validProjectID)
+        let journalState = DevicePatchService.recordedApplicationState(projectID: validProjectID)
+        try PatchEngineApplicationStore.requireDirectRestore(record: record, receiptID: receipt?.id,
+            journal: journalState,
+            legacyProvenance: PatchEngineApplicationStore.hasLegacyAppliedMarker(validProjectID))
+        // Historical remote-engine records remain recovery evidence only.
+        // requireDirectRestore above refuses to invent a direct backup for them.
+        // Restoring a verified local backup does not fetch protected content.
+        // Keep logout/license-change revocation, but allow recovery offline.
+        try Task.checkCancellation()
+        guard auth.authState == .verified, auth.authenticationRevision == authRevision else { throw FeaturePatchError.notAuthenticated }
+        if let receipt {
+            try await AppIntegrityRuntime.shared.requireAllowed(force:true)
+            updatePatchOperation(.target)
+            let roots = try await DevicePatchService.prepareContainers(receipt: receipt)
+            try Task.checkCancellation()
+            guard auth.authState == .verified, auth.authenticationRevision == authRevision else {
+                throw FeaturePatchError.notAuthenticated
             }
-            if !rows.isEmpty { try writeRecoveryMetadata(rows) }
-        } catch {
-            // Presentation persistence may fail while locked. Keep the bound
-            // in-memory request, without replacing any damaged recovery file.
-        }
-        applicationRevision &+= 1
-        refreshRecoveryItems()
-    }
-
-    private func setProjectRequestedEnabled(_ enabled: Bool, projectID: UUID) {
-        let binding = requestedBinding(projectID: projectID)
-        requestedProjectOverrides[projectID] = enabled
-        requestedProjectBindings[projectID] = binding
-        defaults.set(enabled, forKey: "patch_requested_project_" + projectID.uuidString)
-        defaults.set(binding, forKey: "patch_requested_project_binding_" + projectID.uuidString)
-        do {
-            var rows = try readRecoveryMetadata()
-            for index in rows.indices where rows[index].projectID == projectID {
-                rows[index].requestedEnabled = enabled
-                rows[index].requestedBinding = binding
-                let identity = rows[index].catalogIdentity
-                if requestedCatalogProjectID(identity) == projectID {
-                    requestedStateOverrides[identity] = enabled
-                    requestedStateBindings[identity] = binding
-                    defaults.set(enabled, forKey: "patch_requested_enabled_" + identity)
-                    defaults.set(binding, forKey: "patch_requested_binding_" + identity)
+            updatePatchOperation(.restore)
+            try await DirectPatchExecutor.run(requiresNetwork: false, validation: {
+                guard auth.authState == .verified, auth.authenticationRevision == authRevision else { throw FeaturePatchError.notAuthenticated }
+            }) {
+                try IntegrityCommitBarrier.withCommit {
+                    try DevicePatchService.restore(receipt: receipt, allowChangedTargets: allowChangedTargets, preparedContainers: roots)
                 }
             }
-            if !rows.isEmpty { try writeRecoveryMetadata(rows) }
-        } catch { }
-        applicationRevision &+= 1
-        refreshRecoveryItems()
-    }
-
-    /// Build-39/40 preferences had no transaction binding. Adopt them once for
-    /// the currently known transaction; later transactions cannot inherit them.
-    private func migrateRequestedBinding(projectID: UUID, identity: String?, binding: String) {
-        let projectKey = projectID.uuidString
-        if requestedProjectOverrides[projectID] != nil, requestedProjectBindings[projectID] == nil {
-            requestedProjectBindings[projectID] = binding
+        } else if DevicePatchService.recordedApplicationState(projectID: validProjectID) != .off {
+            throw PatchRestoreError.missingReceipt
         }
-        if defaults.object(forKey: "patch_requested_project_" + projectKey) != nil,
-           defaults.string(forKey: "patch_requested_project_binding_" + projectKey) == nil {
-            defaults.set(binding, forKey: "patch_requested_project_binding_" + projectKey)
-        }
-        if let identity {
-            if requestedStateOverrides[identity] != nil, requestedStateBindings[identity] == nil {
-                requestedStateBindings[identity] = binding
+        if ExploitSupportPolicy.currentEffectiveAccessProvider == .hotdog && HotdogHelper.isScopeSupported(for: destURL.path) {
+            try? HotdogHelper.withSandboxAccess(for: destURL.path) {
+                try FileManager.default.removeItem(at: destURL)
             }
-            if defaults.object(forKey: "patch_requested_enabled_" + identity) != nil,
-               defaults.string(forKey: "patch_requested_binding_" + identity) == nil {
-                defaults.set(binding, forKey: "patch_requested_binding_" + identity)
-            }
+        } else if WorseQueryHelper.isAvailable && WorseQueryHelper.isScopeSupported(for: destURL.path) {
+            try? WorseQueryHelper.removeItem(at: destURL.path)
+        } else {
+            try? FileManager.default.removeItem(at: destURL)
         }
-        do {
-            var rows = try readRecoveryMetadata()
-            var changed = false
-            for index in rows.indices where rows[index].projectID == projectID && rows[index].requestedBinding == nil && rows[index].requestedEnabled != nil {
-                rows[index].requestedBinding = binding
-                changed = true
-            }
-            if changed { try writeRecoveryMetadata(rows) }
-        } catch { }
-    }
-
-    private func requestedStateValue(projectID: UUID, identity: String?, metadata: CatalogRecoveryMetadata?) -> Bool? {
-        let binding = requestedBinding(projectID: projectID)
-        // If a bound metadata row survived preference loss, it also tells us
-        // which transaction any legacy preference originally described.
-        let legacyBinding = metadata?.requestedBinding ?? binding
-        var candidates: [(Bool?, String?)] = [
-            (requestedProjectOverrides[projectID], requestedProjectBindings[projectID]),
-            (defaults.object(forKey: "patch_requested_project_" + projectID.uuidString) as? Bool,
-             defaults.string(forKey: "patch_requested_project_binding_" + projectID.uuidString))
-        ]
-        if let identity {
-            candidates.append((requestedStateOverrides[identity], requestedStateBindings[identity]))
-            candidates.append((defaults.object(forKey: "patch_requested_enabled_" + identity) as? Bool,
-                               defaults.string(forKey: "patch_requested_binding_" + identity)))
-        }
-        candidates.append((metadata?.requestedEnabled, metadata?.requestedBinding))
-        for (value, storedBinding) in candidates {
-            guard let value, (storedBinding ?? legacyBinding) == binding else { continue }
-            if storedBinding == nil {
-                migrateRequestedBinding(projectID: projectID, identity: identity, binding: legacyBinding)
-            }
-            return value
-        }
-        if let identity, migrateReferenceDisabledBinding(identity: identity, projectID: projectID, binding: binding) {
-            return false
-        }
-        return nil
-    }
-
-    /// The supplied reference stores an explicit OFF against its transaction,
-    /// not against a whole catalog/project forever. Adopt only that exact live
-    /// binding; never apply a previous journal's choice to a later transaction.
-    private func migrateReferenceDisabledBinding(identity: String, projectID: UUID, binding: String) -> Bool {
-        let legacyKey = "patch_applied_" + identity + "_disabledBinding"
-        guard binding != "unresolved", !binding.hasSuffix(":unknown-operation"),
-              defaults.string(forKey: legacyKey) == binding,
-              StorageEngineCoordinator.shared.projectApplicationState(projectID)?.requiresRestore == true else {
-            return false
-        }
-        requestedStateOverrides[identity] = false
-        requestedStateBindings[identity] = binding
-        requestedProjectOverrides[projectID] = false
-        requestedProjectBindings[projectID] = binding
-        defaults.set(false, forKey: "patch_requested_enabled_" + identity)
-        defaults.set(binding, forKey: "patch_requested_binding_" + identity)
-        defaults.set(false, forKey: "patch_requested_project_" + projectID.uuidString)
-        defaults.set(binding, forKey: "patch_requested_project_binding_" + projectID.uuidString)
-        do {
-            var rows = try readRecoveryMetadata()
-            var found = false
-            for index in rows.indices where rows[index].projectID == projectID && rows[index].catalogIdentity == identity {
-                rows[index].requestedEnabled = false
-                rows[index].requestedBinding = binding
-                found = true
-            }
-            if !found {
-                rows.append(CatalogRecoveryMetadata(projectID: projectID, title: "", catalogIdentity: identity,
-                    requestedEnabled: false, requestedBinding: binding))
-            }
-            try writeRecoveryMetadata(rows)
-        } catch {
-            // The old bound OFF remains intact as the next-launch migration
-            // hint when display metadata is temporarily unavailable.
-        }
-        return true
-    }
-
-    func isPatchEnabled(_ patch: PatchItem) -> Bool {
-        let identity = patchStorageSlug(patch)
-        let state = patchApplicationState(patch)
-        guard state.requiresRestore else { return false }
-        do {
-            let activeIDs = try activeCatalogProjectIDs(for: identity)
-            guard activeIDs.count == 1, let projectID = activeIDs.first else { return false }
-            let metadata = try readRecoveryMetadata().first {
-                catalogLookupIdentities(for: identity).contains($0.catalogIdentity) && $0.projectID == projectID
-            }
-            let requested = requestedStateValue(projectID: projectID, identity: metadata?.catalogIdentity ?? identity, metadata: metadata)
-            guard state == .applied else { return false }
-            return requested ?? true
-        } catch { return false }
-    }
-
-    private func requestedEnabled(projectID: UUID, metadata: CatalogRecoveryMetadata?, state: PatchApplicationState) -> Bool {
-        guard state == .applied else { return false }
-        return requestedStateValue(projectID: projectID, identity: metadata?.catalogIdentity, metadata: metadata)
-            ?? (metadata != nil) // Unidentified history is not a user ON request.
-    }
-
-    private func endPatchOperation() {
-        pendingPatchOperations = max(0, pendingPatchOperations - 1)
-        patchOperationInProgress = pendingPatchOperations > 0
-        refreshRecoveryItems()
-    }
-
-    private func recoveryMetadataURL() throws -> URL {
-        try PatchProjectLibrary.backupRootURL().appendingPathComponent(".catalog-recovery.plist")
-    }
-
-    private func readRecoveryMetadata() throws -> [CatalogRecoveryMetadata] {
-        let url = try recoveryMetadataURL()
-        guard FileManager.default.fileExists(atPath: url.path) else { return [] }
-        let attributes = try FileManager.default.attributesOfItem(atPath: url.path)
-        guard attributes[.type] as? FileAttributeType == .typeRegular else {
-            throw PatchEngineStateError.invalidRecord
-        }
-        let data = try Data(contentsOf: url)
-        guard data.count <= 2 * 1024 * 1024 else { throw PatchEngineStateError.invalidRecord }
-        let rows = try PropertyListDecoder().decode([CatalogRecoveryMetadata].self, from: data)
-        guard rows.count <= 10_000, Set(rows.map(\.projectID)).count == rows.count else {
-            throw PatchEngineStateError.invalidRecord
-        }
-        return rows
-    }
-
-    private func saveRecoveryMetadata(projectID: UUID, title: String, identity: String) throws {
-        var rows = try readRecoveryMetadata()
-        rows.removeAll { $0.projectID == projectID }
-        let safeTitle = String(String.UnicodeScalarView(title.unicodeScalars.filter {
-            !CharacterSet.controlCharacters.contains($0)
-        }.prefix(160)))
-        let binding = requestedBinding(projectID: projectID)
-        let value = requestedStateValue(projectID: projectID, identity: identity, metadata: nil)
-        rows.append(CatalogRecoveryMetadata(projectID: projectID, title: safeTitle, catalogIdentity: identity,
-            requestedEnabled: value, requestedBinding: value == nil ? nil : binding))
-        try writeRecoveryMetadata(rows)
-    }
-
-    private func writeRecoveryMetadata(_ rows: [CatalogRecoveryMetadata]) throws {
-        let encoder = PropertyListEncoder(); encoder.outputFormat = .binary
-        let url = try recoveryMetadataURL()
-        try encoder.encode(rows).write(to: url, options: [.atomic, .completeFileProtection])
-    }
-
-    func refreshRecoveryItems() {
-        if independentCatalogToggles {
-            requestPresentationRefresh()
-            return
-        }
-        do {
-            let root = try PatchProjectLibrary.backupRootURL()
-            let rootValues = try root.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
-            guard rootValues.isDirectory == true, rootValues.isSymbolicLink != true else {
-                throw PatchEngineStateError.invalidRecord
-            }
-            var names: [UUID: String] = [:]
-            var metadataByID: [UUID: CatalogRecoveryMetadata] = [:]
-            var metadataError: Error?
-            do { for row in try readRecoveryMetadata() { names[row.projectID] = row.title; metadataByID[row.projectID] = row } }
-            catch { metadataError = error } // The journals still provide IDs.
-            var ids = Set(names.keys)
-            for directory in [root, root.appendingPathComponent(".engine-applications", isDirectory: true)] {
-                guard FileManager.default.fileExists(atPath: directory.path) else { continue }
-                let values = try directory.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
-                guard values.isDirectory == true, values.isSymbolicLink != true else {
-                    throw PatchEngineStateError.invalidRecord
-                }
-                for url in try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil) {
-                    if let id = UUID(uuidString: url.deletingPathExtension().lastPathComponent) { ids.insert(id) }
-                }
-            }
-            // Preferences are a migration hint only; the durable store decides
-            // state. A lost preference file cannot hide a journal/provenance ID.
-            for (key, value) in defaults.dictionaryRepresentation()
-                where key.hasPrefix("patch_applied_") && key.hasSuffix("_projectID") {
-                if let value = value as? String, let id = UUID(uuidString: value) { ids.insert(id) }
-            }
-            recoveryItems = ids.compactMap { id in
-                guard let state = StorageEngineCoordinator.shared.projectApplicationState(id), state.requiresRestore else { return nil }
-                let title = names[id].flatMap { $0.isEmpty ? nil : $0 } ?? "Bản khôi phục \(id.uuidString.prefix(8))"
-                return PatchRecoveryItem(projectID: id, title: title, state: state,
-                    requestedEnabled: requestedEnabled(projectID: id, metadata: metadataByID[id], state: state))
-            }.sorted { $0.projectID.uuidString < $1.projectID.uuidString }
-            recoveryInventoryError = metadataError == nil ? nil : "Không đọc được tên bản khôi phục. Lịch sử và bản sao lưu vẫn được giữ nguyên."
-        } catch {
-            // Keep the last visible inventory when storage is temporarily locked
-            // or unreadable. Do not turn uncertainty into an empty/OFF state.
-            recoveryInventoryError = "Chưa đọc được danh sách khôi phục. Giữ nguyên dữ liệu và thử lại khi thiết bị đã mở khóa."
-        }
-    }
-
-    func presentation(for patch: PatchItem) -> CatalogFeaturePresentation {
-        cardPresentations[patch.downloadIdentity] ?? CatalogFeaturePresentation()
-    }
-
-    private func updateDisplayedIntent(_ enabled: Bool, identity: String) {
-        var updated = cardPresentations
-        for patch in patches where safeSlug("catalog_\(patch.id)_" + (patch.artifactVariant ?? "legacy")) == identity {
-            var value = updated[patch.downloadIdentity] ?? CatalogFeaturePresentation()
-            value.enabled = enabled
-            if enabled { value.state = .applied } // Called only after a verified commit.
-            updated[patch.downloadIdentity] = value
-        }
-        if updated != cardPresentations { cardPresentations = updated }
-    }
-
-    private func requestPresentationRefresh() {
-        presentationGeneration &+= 1
-        presentationRefreshTask?.cancel()
-        guard !patchOperationInProgress else { presentationReady = false; return }
-        let generation = presentationGeneration
-        let targets = patches.map { patch in
-            CatalogPresentationTarget(key: patch.downloadIdentity,
-                identity: safeSlug("catalog_\(patch.id)_" + (patch.artifactVariant ?? "legacy")),
-                legacyIdentity: safeSlug(patch.slug + "_" + (patch.artifactVariant ?? "legacy")))
-        }
-        let overrides = CatalogPresentationOverrides(projectValues: requestedProjectOverrides,
-            projectBindings: requestedProjectBindings, catalogValues: requestedStateOverrides,
-            catalogBindings: requestedStateBindings)
-        if targets.contains(where: { cardPresentations[$0.key] == nil }) { presentationReady = false }
-        let preferences = defaults
-        presentationRefreshTask = Task { @MainActor [weak self] in
-            do {
-                // Coalesce appearance, catalog and operation notifications into one scan.
-                try await Task.sleep(nanoseconds: 60_000_000)
-                try Task.checkCancellation()
-                guard self?.presentationGeneration == generation, self?.patchOperationInProgress == false else { return }
-                let publishCards: @Sendable ([String: CatalogFeaturePresentation]) -> Void = { [weak self] cards in
-                    Task { @MainActor in
-                        guard let self, self.presentationGeneration == generation, !self.patchOperationInProgress else { return }
-                        if self.cardPresentations != cards { self.cardPresentations = cards }
-                        self.presentationReady = true
-                    }
-                }
-                let work = Task.detached(priority: .utility) {
-                    try CatalogPresentationReader.load(root: PatchProjectLibrary.backupRootURL(), defaults: preferences,
-                        targets: targets, overrides: overrides, onCards: publishCards)
-                }
-                let snapshot = try await withTaskCancellationHandler(operation: { try await work.value }, onCancel: { work.cancel() })
-                try Task.checkCancellation()
-                guard let self, self.presentationGeneration == generation, !self.patchOperationInProgress else { return }
-                if self.cardPresentations != snapshot.cards { self.cardPresentations = snapshot.cards }
-                if self.recoveryItems != snapshot.inventory { self.recoveryItems = snapshot.inventory }
-                self.recoveryInventoryError = snapshot.inventoryError
-                self.presentationReady = true
-            } catch {
-                guard !Task.isCancelled, let self, self.presentationGeneration == generation else { return }
-                if !self.presentationReady {
-                    self.cardPresentations = Dictionary(uniqueKeysWithValues: targets.map {
-                        ($0.key, CatalogFeaturePresentation(state: .recoveryRequired, enabled: false))
-                    })
-                }
-                self.presentationReady = true
-                self.recoveryInventoryError = "Chưa đọc được trạng thái. Hãy thử tải lại khi thiết bị đã mở khóa."
-            }
-        }
-    }
-
-    private func suspendPresentationRefresh() {
-        presentationGeneration &+= 1
-        presentationRefreshTask?.cancel()
-        presentationReady = false
-    }
-
-    private func clearRestoredAssociations(_ projectID: UUID) {
-        for (key, value) in defaults.dictionaryRepresentation()
-            where key.hasPrefix("patch_applied_") && key.hasSuffix("_projectID") &&
-                  (value as? String).flatMap(UUID.init(uuidString:)) == projectID {
-            let identity = String(key.dropFirst("patch_applied_".count).dropLast("_projectID".count))
-            catalogApplications.clear(identity)
-        }
+        catalogApplications.clear(slug)
+        print("[FeaturePatch] restored via DevicePatchService")
     }
 
     func isPatchApplied(_ patch: PatchItem) -> Bool {
         patchApplicationState(patch).requiresRestore
     }
 
-    func patchApplicationState(_ patch: PatchItem) -> PatchApplicationState {
-        let identity = patchStorageSlug(patch)
-        do {
-            let activeIDs = try activeCatalogProjectIDs(for: identity)
-            guard activeIDs.count <= 1 else { return .recoveryRequired }
-            if let projectID = activeIDs.first {
-                return StorageEngineCoordinator.shared.projectApplicationState(projectID) ?? .recoveryRequired
-            }
-            return catalogApplications.state(for: identity) { projectID in
-                StorageEngineCoordinator.shared.projectApplicationState(projectID)
-            }
-        } catch {
-            return .recoveryRequired
+    private func retainRecoveryDescriptor(_ patch: PatchItem, projectID: UUID) throws {
+        let root = try PatchProjectLibrary.backupRootURL().appendingPathComponent(".catalog-recovery", isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        try JSONEncoder().encode(patch).write(to: root.appendingPathComponent(projectID.uuidString + ".json"),
+            options: [.atomic, .completeFileProtection])
+    }
+
+    /// Disk journals own recovery even after a catalog item is hidden, retargeted
+    /// or its preference association disappears. This never authorizes a new ON.
+    var recoveryItems: [CatalogRecoveryItem] {
+        _ = applicationRevision
+        guard let root = try? PatchProjectLibrary.backupRootURL(),
+              let urls = try? FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: nil) else { return [] }
+        var ids = Set(urls.compactMap { UUID(uuidString: $0.lastPathComponent) })
+        if let records = try? FileManager.default.contentsOfDirectory(at: root.appendingPathComponent(".engine-applications"), includingPropertiesForKeys: nil) {
+            ids.formUnion(records.compactMap { UUID(uuidString: $0.deletingPathExtension().lastPathComponent) })
         }
+        return ids.compactMap { id in
+            guard let state = StorageEngineCoordinator.shared.projectApplicationState(id), state.requiresRestore else { return nil }
+            let descriptor = root.appendingPathComponent(".catalog-recovery/" + id.uuidString + ".json")
+            let patch = (try? Data(contentsOf: descriptor)).flatMap { try? JSONDecoder().decode(PatchItem.self, from: $0) }
+            return CatalogRecoveryItem(id: id, name: patch?.name ?? "Bản sao lưu \(id.uuidString.prefix(8))", state: state)
+        }.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+    }
+
+    func restoreRecoveryItem(_ item: CatalogRecoveryItem, auth: AuthManager,
+                             allowChangedTargets: Bool = false) async throws {
+        try await withExclusivePatchOperation { operationID in
+            guard auth.authState == .verified else { throw FeaturePatchError.notAuthenticated }
+            let revision = auth.authenticationRevision
+            let record = try StorageEngineCoordinator.shared.applicationStore().read(item.id)
+            let receipt = DevicePatchService.latestReceipt(projectID: item.id)
+            try PatchEngineApplicationStore.requireDirectRestore(record: record, receiptID: receipt?.id,
+                journal: DevicePatchService.recordedApplicationState(projectID: item.id),
+                legacyProvenance: PatchEngineApplicationStore.hasLegacyAppliedMarker(item.id))
+            guard let receipt else {
+                throw PatchEngineStateError.restoreProviderUnavailable
+            }
+            let roots = try await DevicePatchService.prepareContainers(receipt: receipt)
+            try await PatchFilesystemGate.shared.validate(operationID)
+            try await DirectPatchExecutor.run(requiresNetwork: false, validation: {
+                guard auth.authState == .verified, auth.authenticationRevision == revision else {
+                    throw FeaturePatchError.notAuthenticated
+                }
+            }) {
+                try DevicePatchService.restore(receipt: receipt, allowChangedTargets: allowChangedTargets,
+                    preparedContainers: roots)
+            }
+            self.applicationRevision &+= 1
+        }
+    }
+
+    func exportRecoveryItem(_ item: CatalogRecoveryItem, password: String) async throws -> URL {
+        try await withExclusivePatchOperation { _ in
+            try await Task.detached(priority: .userInitiated) {
+                try PatchProjectLibrary.exportRecovery(projectID: item.id, password: password)
+            }.value
+        }
+    }
+
+    func importRecovery(from url: URL, password: String) async throws {
+        try await withExclusivePatchOperation { _ in
+            try await Task.detached(priority: .userInitiated) {
+                try PatchProjectLibrary.importRecovery(from: url, password: password)
+            }.value
+            self.applicationRevision &+= 1
+        }
+    }
+
+    func patchApplicationState(_ patch: PatchItem) -> PatchApplicationState {
+        catalogApplications.state(for: patchStorageSlug(patch)) { projectID in
+            StorageEngineCoordinator.shared.projectApplicationState(projectID)
+        }
+    }
+
+    // SwiftUI reads memory only. Journal discovery/decoding is performed once
+    // on a worker after catalog changes or a completed operation.
+    func displayApplicationState(_ patch: PatchItem) -> PatchApplicationState {
+        displayStates[Self.catalogStorageIdentity(patchID: patch.id, variant: patch.artifactVariant)]?.state ?? .off
+    }
+
+    func isDisplayPendingRestore(_ patch: PatchItem) -> Bool {
+        displayStates[Self.catalogStorageIdentity(patchID: patch.id, variant: patch.artifactVariant)]?.pendingRestore ?? false
+    }
+
+    func isDisplayToggleOn(_ patch: PatchItem) -> Bool {
+        displayApplicationState(patch).requiresRestore && !isDisplayPendingRestore(patch)
+    }
+
+    func isDisplayStateReady(_ patch: PatchItem) -> Bool {
+        displayStates[Self.catalogStorageIdentity(patchID: patch.id, variant: patch.artifactVariant)] != nil
+    }
+
+    func refreshDisplayStates() async {
+        await refreshDisplayStates(for: patches)
+    }
+
+    private func refreshDisplayStates(for items: [PatchItem]) async {
+        displayRefreshRevision &+= 1
+        let revision = displayRefreshRevision
+        let states = await Task.detached(priority: .userInitiated) {
+            var result: [String: DisplayState] = [:]
+            let defaults = UserDefaults.standard
+            let root = try? PatchProjectLibrary.backupRootURL()
+            let registry = CatalogPatchApplicationRegistry(defaults: defaults, directory: root)
+            for patch in items {
+                if Task.isCancelled { return result }
+                let identity = Self.catalogStorageIdentity(patchID: patch.id, variant: patch.artifactVariant)
+                let projectID = registry.projectID(for: identity)
+                let state = registry.state(for: identity) { id in
+                    guard let root else { return .recoveryRequired }
+                    do {
+                        return PatchEngineApplicationStore.reconcile(
+                            record: try PatchEngineApplicationStore(backupRoot: root).read(id),
+                            journal: PatchTransaction.latestRecordedApplicationState(projectID: id, backupRoot: root),
+                            legacyProvenance: PatchEngineApplicationStore.hasLegacyAppliedMarker(id))
+                    } catch { return .recoveryRequired }
+                }
+                let binding: String
+                if let projectID, let root {
+                    if let receipt = PatchTransaction.latestReceipt(projectID: projectID, backupRoot: root) {
+                        binding = projectID.uuidString + ":journal:" + receipt.id.uuidString
+                    } else {
+                        let record = try? PatchEngineApplicationStore(backupRoot: root).read(projectID)
+                        if let journalID = record?.journalID {
+                            binding = projectID.uuidString + ":journal:" + journalID.uuidString
+                        } else {
+                            binding = projectID.uuidString + ":operation:" + (record?.operationID.uuidString ?? "unknown-operation")
+                        }
+                    }
+                } else { binding = "unresolved" }
+                result[identity] = DisplayState(state: state,
+                    pendingRestore: state.requiresRestore && registry.isDisabledWithoutRestore(identity, binding: binding))
+            }
+            return result
+        }.value
+        guard revision == displayRefreshRevision, !Task.isCancelled else { return }
+        displayStates = states
     }
 
     func isPatchDownloaded(_ patch: PatchItem) -> Bool {
@@ -1989,21 +1132,27 @@ final class FeaturePatchService: ObservableObject {
 
     // MARK: - Cache Paths
 
-    private func patchStorageSlug(_ patch: PatchItem) -> String {
-        let stable = safeSlug("catalog_\(patch.id)_" + (patch.artifactVariant ?? "legacy"))
-        let legacy = safeSlug(patch.slug + "_" + (patch.artifactVariant ?? "legacy"))
-        // Capture the reference's old slug hint before registry migration drops
-        // the old association. Validate it against the actual current receipt.
-        let oldID = catalogApplications.projectID(for: legacy)
-        let currentID = catalogApplications.projectID(for: stable)
-        if let id = currentID ?? oldID, currentID == nil || oldID == nil || currentID == oldID,
-           defaults.string(forKey: "patch_applied_" + stable + "_disabledBinding") == nil,
-           let oldBinding = defaults.string(forKey: "patch_applied_" + legacy + "_disabledBinding"),
-           oldBinding == requestedBinding(projectID: id),
-           StorageEngineCoordinator.shared.projectApplicationState(id)?.requiresRestore == true {
-            defaults.set(oldBinding, forKey: "patch_applied_" + stable + "_disabledBinding")
+    nonisolated static func catalogStorageIdentity(patchID: Int, variant: String?) -> String {
+        let value = variant ?? "legacy"
+        let target: String
+        if value.hasPrefix("bundle:") {
+            // A valid 255-byte Bundle ID plus catalog prefix/extension exceeds
+            // common filesystem component limits. Keep exact, case-sensitive
+            // target binding in a fixed-size digest instead of truncating it.
+            target = "bundle_" + SHA256.hash(data: Data(value.utf8))
+                .map { String(format: "%02x", $0) }.joined()
+        } else {
+            target = value
         }
+        return "catalog_\(patchID)_" + target
+    }
+
+    private func patchStorageSlug(_ patch: PatchItem) -> String {
+        let stable = safeSlug(Self.catalogStorageIdentity(patchID: patch.id, variant: patch.artifactVariant))
+        let previousStable = safeSlug("catalog_\(patch.id)_" + (patch.artifactVariant ?? "legacy"))
+        let legacy = safeSlug(patch.slug + "_" + (patch.artifactVariant ?? "legacy"))
         catalogApplications.migrateIdentity(from: legacy, to: stable)
+        catalogApplications.migrateIdentity(from: previousStable, to: stable)
         return stable
     }
 
@@ -2015,8 +1164,12 @@ final class FeaturePatchService: ObservableObject {
         cachePath(for: patch).appendingPathComponent("patch.3105")
     }
 
+    private func localPatchImageURL(for patchId: Int) -> URL {
+        patchImagesDir.appendingPathComponent("patch_\(patchId).jpg")
+    }
+
     private func localImageURL(_ patch: PatchItem) -> URL {
-        patchImagesDir.appendingPathComponent("patch_\(patch.id).jpg")
+        localPatchImageURL(for: patch.id)
     }
 
     // MARK: - Category Image Caching & Retrieval
@@ -2036,70 +1189,63 @@ final class FeaturePatchService: ObservableObject {
     }
 
     func categoryImage(for categoryId: Int) -> UIImage? {
-        guard let category = categories.first(where: { $0.id == categoryId }),
-              !category.imageUrl.isEmpty,
-              defaults.string(forKey: "cat_img_url_\(categoryId)") == category.imageUrl else {
-            if categoryImageCache[categoryId] != nil {
-                categoryImageCache.removeValue(forKey: categoryId)
-            }
-            return nil
-        }
-        if let memoryImage = categoryImageCache[categoryId] {
-            return memoryImage
-        }
-        let localURL = localCategoryImageURL(for: categoryId)
-        if FileManager.default.fileExists(atPath: localURL.path),
-           let diskImage = UIImage(contentsOfFile: localURL.path) {
-            categoryImageCache[categoryId] = diskImage
-            return diskImage
-        }
-        return nil
+        categoryImageCache[categoryId]
     }
 
     func preloadCategoryImages() {
-        imageWarmTask?.cancel()
-        let categories = self.categories, patches = self.patches
-        imageWarmTask = Task { @MainActor [weak self] in
-            for category in categories {
-                guard let self, !Task.isCancelled else { return }
-                guard !category.imageUrl.isEmpty, self.categoryImageSources[category.id] != category.imageUrl,
-                      self.defaults.string(forKey: "cat_img_url_\(category.id)") == category.imageUrl else { continue }
-                let local = self.localCategoryImageURL(for: category.id)
-                let image = await Task.detached(priority: .utility) { FeatureThumbnailDecoder.read(local) }.value
-                guard !Task.isCancelled, self.categories.contains(where: { $0.id == category.id && $0.imageUrl == category.imageUrl }),
-                      self.categoryImageSources[category.id] != category.imageUrl, let image else { continue }
-                self.categoryImageSources[category.id] = category.imageUrl
-                self.categoryImageCache[category.id] = image
-            }
-            for patch in patches {
-                guard let self, !Task.isCancelled else { return }
-                guard !patch.imageUrl.isEmpty, self.patchImageSources[patch.id] != patch.imageUrl,
-                      self.defaults.string(forKey: "patch_img_url_\(patch.id)") == patch.imageUrl else { continue }
-                let local = self.localImageURL(patch)
-                let image = await Task.detached(priority: .utility) { FeatureThumbnailDecoder.read(local) }.value
-                guard !Task.isCancelled, self.patches.contains(where: { $0.id == patch.id && $0.imageUrl == patch.imageUrl }),
-                      self.patchImageSources[patch.id] != patch.imageUrl, let image else { continue }
-                self.patchImageSources[patch.id] = patch.imageUrl
-                self.patchImageCache[patch.id] = image
-            }
+        // Decorative loading is owned by the single catalog image task.
+    }
+
+    func preloadPatchImages() {
+        // Rendering never performs disk I/O or starts duplicate image tasks.
+    }
+
+    nonisolated private static func preparedThumbnail(_ image: UIImage) -> UIImage {
+        let longest = max(image.size.width, image.size.height)
+        guard longest > 0 else { return image }
+        let ratio = min(1, 160 / longest)
+        let size = CGSize(width: image.size.width * ratio, height: image.size.height * ratio)
+        let format = UIGraphicsImageRendererFormat(); format.scale = 1
+        return UIGraphicsImageRenderer(size: size, format: format).image { _ in
+            image.draw(in: CGRect(origin: .zero, size: size))
         }
     }
 
-    func displayCategoryImage(for categoryID: Int) -> UIImage? {
-        guard let category = categories.first(where: { $0.id == categoryID }), !category.imageUrl.isEmpty,
-              categoryImageSources[categoryID] == category.imageUrl else { return nil }
-        return categoryImageCache[categoryID]
-    }
-
-    func displayPatchImage(for patch: PatchItem) -> UIImage? {
-        guard !patch.imageUrl.isEmpty, patchImageSources[patch.id] == patch.imageUrl else { return nil }
-        return patchImageCache[patch.id]
-    }
-
-    private func commitImageFile(_ staging: URL, to destination: URL) throws {
-        guard rename(staging.path, destination.path) == 0 else {
-            throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
+    /// Revoking access tears down this download's own socket/session. Register
+    /// before the final generation check so a concurrent revocation either
+    /// fails that check or permanently invalidates this session before dispatch.
+    private func downloadCatalogImage(_ remoteURL: URL) async throws -> (Data, URLResponse) {
+        try await AppIntegrityRuntime.shared.requireAllowed(force: true)
+        try NetworkSecurityGuard.requireNoSystemProxy()
+        let generation = try await NetworkAccessGate.shared.requireAllowed()
+        let config = URLSessionConfiguration.ephemeral
+        config.httpShouldSetCookies = false
+        config.httpCookieAcceptPolicy = .never
+        config.urlCredentialStorage = nil
+        config.urlCache = nil
+        config.requestCachePolicy = .reloadIgnoringLocalAndRemoteCacheData
+        config.timeoutIntervalForRequest = 15
+        config.timeoutIntervalForResource = 30
+        let session = URLSession(configuration: config,
+                                 delegate: CertPinningDelegate.shared, delegateQueue: nil)
+        let notifications = NotificationCenter.default
+        let observer = notifications.addObserver(forName: .novaxNetworkAccessInvalidated,
+            object: nil, queue: nil) { _ in session.invalidateAndCancel() }
+        defer {
+            notifications.removeObserver(observer)
+            session.invalidateAndCancel()
         }
+        try Task.checkCancellation()
+        try NetworkAccessGate.shared.validateGeneration(generation)
+        try NetworkSecurityGuard.requireNoSystemProxy()
+        let result = try await withTaskCancellationHandler(operation: {
+            try await session.data(from: remoteURL)
+        }, onCancel: { session.invalidateAndCancel() })
+        try Task.checkCancellation()
+        try await AppIntegrityRuntime.shared.requireAllowed(force: true)
+        try NetworkSecurityGuard.requireNoSystemProxy()
+        try NetworkAccessGate.shared.validateGeneration(generation)
+        return result
     }
 
     func downloadCategoryImageIfNeeded(_ category: PatchCategory, force: Bool = false) async {
@@ -2111,10 +1257,10 @@ final class FeaturePatchService: ObservableObject {
             if categoryImageCache[category.id] != nil {
                 return
             }
-            if FileManager.default.fileExists(atPath: localURL.path),
-               let diskImage = await Task.detached(priority: .utility, operation: { FeatureThumbnailDecoder.read(localURL) }).value {
-                guard !Task.isCancelled, categories.contains(where: { $0.id == category.id && $0.imageUrl == category.imageUrl }) else { return }
-                categoryImageSources[category.id] = category.imageUrl
+            let diskImage = await Task.detached(priority: .utility) {
+                UIImage(contentsOfFile: localURL.path).map(Self.preparedThumbnail)
+            }.value
+            if !Task.isCancelled, let diskImage {
                 categoryImageCache[category.id] = diskImage
                 return
             }
@@ -2122,81 +1268,71 @@ final class FeaturePatchService: ObservableObject {
 
         guard let remoteURL = fullImageURL(for: category.imageUrl) else { return }
         do {
-            let (data, response) = try await pinnedSession.data(from: remoteURL)
-            if !Task.isCancelled,
-               categories.contains(where: { $0.id == category.id && $0.imageUrl == category.imageUrl }),
-               let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode),
-               let image = await Task.detached(priority: .utility, operation: { FeatureThumbnailDecoder.decode(data) }).value {
-                guard !Task.isCancelled, categories.contains(where: { $0.id == category.id && $0.imageUrl == category.imageUrl }) else { return }
-                let staging = localURL.deletingLastPathComponent().appendingPathComponent(".image-" + UUID().uuidString)
-                defer { Task.detached(priority: .utility) { try? FileManager.default.removeItem(at: staging) } }
-                try await Task.detached(priority: .utility) { try data.write(to: staging, options: .atomic) }.value
-                guard !Task.isCancelled, categories.contains(where: { $0.id == category.id && $0.imageUrl == category.imageUrl }) else { return }
-                try commitImageFile(staging, to: localURL)
+            let (data, response) = try await downloadCatalogImage(remoteURL)
+            guard !Task.isCancelled, let http = response as? HTTPURLResponse,
+                  (200..<300).contains(http.statusCode), data.count <= 8 * 1024 * 1024 else { return }
+            let decoded = await Task.detached(priority: .utility) { () -> UIImage? in
+                guard let image = UIImage(data: data) else { return nil }
+                let thumbnail = Self.preparedThumbnail(image)
+                try? data.write(to: localURL, options: .atomic)
+                return thumbnail
+            }.value
+            if !Task.isCancelled, let image = decoded {
                 defaults.set(category.imageUrl, forKey: "cat_img_url_\(category.id)")
-                categoryImageSources[category.id] = category.imageUrl
                 categoryImageCache[category.id] = image
                 print("[FeaturePatch] category image downloaded & cached: \(category.name) (ID: \(category.id))")
             }
         } catch {
-            print("[FeaturePatch] category image download error for \(category.name): \(error)")
+            print("[FeaturePatch] category image unavailable (IM01)")
         }
     }
-
-    // MARK: - Patch Image Retrieval
 
     func downloadPatchImageIfNeeded(_ patch: PatchItem, force: Bool = false) async {
         guard !patch.imageUrl.isEmpty else { return }
         let localURL = localImageURL(patch)
         let lastURL = defaults.string(forKey: "patch_img_url_\(patch.id)")
+
         if !force && lastURL == patch.imageUrl {
-            if patchImageCache[patch.id] != nil { return }
-            if let diskImage = await Task.detached(priority: .utility, operation: { FeatureThumbnailDecoder.read(localURL) }).value {
-                guard !Task.isCancelled, patches.contains(where: { $0.id == patch.id && $0.imageUrl == patch.imageUrl }) else { return }
-                patchImageSources[patch.id] = patch.imageUrl
+            if patchImageCache[patch.id] != nil {
+                return
+            }
+            let diskImage = await Task.detached(priority: .utility) {
+                UIImage(contentsOfFile: localURL.path).map(Self.preparedThumbnail)
+            }.value
+            if !Task.isCancelled, let diskImage {
                 patchImageCache[patch.id] = diskImage
                 return
             }
         }
+
         guard let remoteURL = fullImageURL(for: patch.imageUrl) else { return }
         do {
-            var request = URLRequest(url: remoteURL, cachePolicy: .reloadIgnoringLocalCacheData)
-            request.setValue("no-cache", forHTTPHeaderField: "Cache-Control")
-            let (data, response) = try await pinnedSession.data(for: request)
-            guard !Task.isCancelled,
-                  patches.contains(where: { $0.id == patch.id && $0.imageUrl == patch.imageUrl }),
-                  let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode),
-                  let image = await Task.detached(priority: .utility, operation: { FeatureThumbnailDecoder.decode(data) }).value else { return }
-            guard !Task.isCancelled, patches.contains(where: { $0.id == patch.id && $0.imageUrl == patch.imageUrl }) else { return }
-            let staging = localURL.deletingLastPathComponent().appendingPathComponent(".image-" + UUID().uuidString)
-            defer { Task.detached(priority: .utility) { try? FileManager.default.removeItem(at: staging) } }
-            try await Task.detached(priority: .utility) { try data.write(to: staging, options: .atomic) }.value
-            guard !Task.isCancelled, patches.contains(where: { $0.id == patch.id && $0.imageUrl == patch.imageUrl }) else { return }
-            try commitImageFile(staging, to: localURL)
-            defaults.set(patch.imageUrl, forKey: "patch_img_url_\(patch.id)")
-            patchImageSources[patch.id] = patch.imageUrl
-            patchImageCache[patch.id] = image
+            let (data, response) = try await downloadCatalogImage(remoteURL)
+            guard !Task.isCancelled, let http = response as? HTTPURLResponse,
+                  (200..<300).contains(http.statusCode), data.count <= 8 * 1024 * 1024 else { return }
+            let decoded = await Task.detached(priority: .utility) { () -> UIImage? in
+                guard let image = UIImage(data: data) else { return nil }
+                let thumbnail = Self.preparedThumbnail(image)
+                try? data.write(to: localURL, options: .atomic)
+                return thumbnail
+            }.value
+            if !Task.isCancelled, let image = decoded {
+                defaults.set(patch.imageUrl, forKey: "patch_img_url_\(patch.id)")
+                patchImageCache[patch.id] = image
+                print("[FeaturePatch] patch image downloaded & cached: \(patch.name) (ID: \(patch.id))")
+            }
         } catch {
-            // A decorative image failure must not invalidate the patch catalog.
+            print("[FeaturePatch] patch image unavailable (IM02)")
         }
     }
+
+    // MARK: - Patch Image Retrieval
 
     func cachedImage(for patch: PatchItem) -> UIImage? {
-        // Only reuse bytes associated with the current server-provided URL.
-        if !patch.imageUrl.isEmpty,
-           defaults.string(forKey: "patch_img_url_\(patch.id)") == patch.imageUrl {
-            if let memoryImage = patchImageCache[patch.id] { return memoryImage }
-            if let diskImage = UIImage(contentsOfFile: localImageURL(patch).path) {
-                patchImageCache[patch.id] = diskImage
-                return diskImage
-            }
-        } else if patchImageCache[patch.id] != nil {
-            patchImageCache.removeValue(forKey: patch.id)
-        }
-        return nil // A category image is not this feature's server-uploaded avatar.
+        patchImageCache[patch.id] ?? categoryImage(for: patch.categoryId)
     }
 
-    // MARK: - NovaX Native Patch Menu
+    // MARK: - Aimlock Hzz Native Patch Menu
 
     private var novaProductSecret: String {
         AppSecurityConfiguration.productSecret
@@ -2522,6 +1658,8 @@ final class FeaturePatchService: ObservableObject {
 
     private func injectNativePatchInOperation(variant: GamePatchVariant, auth: AuthManager, operationID: UUID) async throws {
         try await PatchFilesystemGate.shared.validate(operationID)
+        guard auth.authState == .verified else { throw FeaturePatchError.notAuthenticated }
+        let authRevision = auth.authenticationRevision
         try await requireSecureControlNetwork()
         guard let release = nativeReleaseByVariant[variant] else {
             throw NovaXControlError.message("Chưa có cheat \(variant.shortTitle) đang phát hành")
@@ -2558,21 +1696,18 @@ final class FeaturePatchService: ObservableObject {
             decoded = try PatchPackageCodec.decode(data, password: nil)
         }
 
-        if StorageEngineCoordinator.shared.isAirLiftActive {
-            try await StorageEngineCoordinator.shared.applyPatchProjectInOperation(decoded.project, operationID: operationID)
-        } else {
-            let revision = auth.authenticationRevision
-            let roots = try await DevicePatchService.prepareContainers(bundleIDs: decoded.project.allBundleIdentifiers)
-            let generation = try await NetworkAccessGate.shared.requireAllowed()
+        let revision = auth.authenticationRevision
+        let roots = try await DevicePatchService.prepareContainers(bundleIDs: decoded.project.allBundleIdentifiers)
+        let generation = try await NetworkAccessGate.shared.requireAllowed()
+        try NetworkAccessGate.shared.validateGeneration(generation)
+        guard auth.authState == .verified, auth.authenticationRevision == revision else { throw FeaturePatchError.notAuthenticated }
+        _ = try await DirectPatchExecutor.run(validation: {
             try NetworkAccessGate.shared.validateGeneration(generation)
             guard auth.authState == .verified, auth.authenticationRevision == revision else { throw FeaturePatchError.notAuthenticated }
-            _ = try await DirectPatchExecutor.run(validation: {
-                try NetworkAccessGate.shared.validateGeneration(generation)
-                guard auth.authState == .verified, auth.authenticationRevision == revision else { throw FeaturePatchError.notAuthenticated }
-            }) {
-                try IntegrityCommitBarrier.withCommit { try DevicePatchService.apply(project: decoded.project, preparedContainers: roots) }
-            }
+        }) {
+            try IntegrityCommitBarrier.withCommit { try DevicePatchService.apply(project: decoded.project, preparedContainers: roots, allowOverlap: true) }
         }
+        guard auth.authState == .verified, auth.authenticationRevision == authRevision else { throw FeaturePatchError.notAuthenticated }
         defaults.set(release.id, forKey: "native_patch_release_\(variant.rawValue)")
         defaults.set(decoded.project.id.uuidString, forKey: "native_patch_project_\(variant.rawValue)")
         nativeStatusMessage = "Đã kích hoạt cheat \(variant.shortTitle) v\(release.version)"
@@ -2599,16 +1734,6 @@ final class FeaturePatchService: ObservableObject {
         case .ffth: return "com.dts.freefireth"
         case .ffmax: return "com.dts.freefiremax"
         }
-    }
-
-    /// AirLift resolves the game container through the paired device service.
-    /// Do not require a local sandbox/container grant before invoking it.
-    private static func airLiftCodePatchDirectory(variant: GamePatchVariant) async throws -> URL {
-        let container = try await AirTrafficProtocolClient.shared.resolveAppContainer(
-            bundleID: codePatchBundleID(for: variant)
-        )
-        let directory = (container as NSString).appendingPathComponent(codePatchDirectoryPath)
-        return URL(fileURLWithPath: directory, isDirectory: true)
     }
 
     static func containsSensitiveCodePatchPath(in lowercasedText: String) -> Bool {
@@ -2644,7 +1769,7 @@ final class FeaturePatchService: ObservableObject {
     static func codePatchURL(variant: GamePatchVariant) -> URL? {
         let baseDir: String
         let bundleID = codePatchBundleID(for: variant)
-        // Ưu tiên container path từ ContainerStore (hỗ trợ cả AirLift và direct)
+        // Ưu tiên container path từ ContainerStore cho các provider trực tiếp.
         if let container = ContainerStore.resolveAppContainerPath(bundleID: bundleID, allowMetadataScan: false) {
             baseDir = container
         } else {
@@ -2705,7 +1830,7 @@ final class FeaturePatchService: ObservableObject {
             throw ProtectedDownloadError.invalidResponse
         }
         var directory = FileManager.default.temporaryDirectory
-            .appendingPathComponent("AstraProtectedStaging", isDirectory: true)
+            .appendingPathComponent("NovaXProtectedStaging", isDirectory: true)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true,
             attributes: [.protectionKey: FileProtectionType.complete])
         var values = URLResourceValues()
@@ -2744,7 +1869,7 @@ final class FeaturePatchService: ObservableObject {
         guard !isNativeInjecting else { throw NovaXControlError.message("Đang có thao tác ghi dữ liệu. Vui lòng chờ.") }
         guard auth.authState == .verified else { throw FeaturePatchError.notAuthenticated }
         guard ExploitSupportPolicy.currentStorageMode != .unsupported else {
-            throw NovaXControlError.message("Phiên bản iOS này không nằm trong danh sách hỗ trợ ghi file của Aimlock Hzz.")
+            throw NovaXControlError.message("Phiên bản iOS này không nằm trong danh sách hỗ trợ ghi file của NovaX.")
         }
         let authRevision = auth.authenticationRevision
         isNativeInjecting = true
@@ -2752,19 +1877,18 @@ final class FeaturePatchService: ObservableObject {
         defer { isNativeInjecting = false; patchStepMessage = "" }
         try await requireSecureControlNetwork()
 
-        let useAirLift = StorageEngineCoordinator.shared.isAirLiftActive
+        let effectiveProvider = ExploitSupportPolicy.currentEffectiveAccessProvider
         let destinationDirectory: URL
-        if useAirLift {
-            patchStepMessage = "Đang xác định thư mục \(variant.shortTitle)..."
-            destinationDirectory = try await Self.airLiftCodePatchDirectory(variant: variant)
-        } else if ExploitSupportPolicy.currentAccessProvider == .worseQuery {
-            guard WorseQueryHelper.isAvailable else { throw WorseQueryError.appGroupUnavailable }
+        if effectiveProvider == .worseQuery || effectiveProvider == .hotdog {
+            if effectiveProvider == .worseQuery {
+                guard WorseQueryHelper.isAvailable else { throw WorseQueryError.appGroupUnavailable }
+            }
             patchStepMessage = "Đang xác định thư mục \(variant.shortTitle)..."
             let bundleID = Self.codePatchBundleID(for: variant)
             let roots = try await DevicePatchService.prepareContainers(bundleIDs: [bundleID])
             guard let root = roots[bundleID] else { throw WorseQueryError.containerDiscoveryFailed(bundleID) }
             destinationDirectory = root.appendingPathComponent(Self.codePatchDirectoryPath, isDirectory: true)
-        } else if ExploitSupportPolicy.currentAccessProvider == .legacy3105,
+        } else if effectiveProvider == .legacy3105,
                   let directDirectory = Self.codePatchDirectory(variant: variant) {
             destinationDirectory = directDirectory
         } else {
@@ -2775,6 +1899,11 @@ final class FeaturePatchService: ObservableObject {
         guard auth.authState == .verified, auth.authenticationRevision == authRevision else { throw FeaturePatchError.notAuthenticated }
         let downloaded = try await downloadCodePatchFile(variant: variant, kind: kind, auth: auth)
         defer { try? FileManager.default.removeItem(at: downloaded.temporaryURL) }
+        if defaults.bool(forKey: "codepatch_mod_written_\(variant.rawValue)"),
+           let previousName = defaults.string(forKey: "codepatch_file_name_\(variant.rawValue)"),
+           previousName != downloaded.fileName {
+            throw NovaXControlError.message("Tên file máy chủ không khớp dữ liệu đang bật. Aimlock Hzz giữ nguyên file hiện tại; cần bản khôi phục đúng tên và đúng phiên bản trước khi thay gói khác.")
+        }
         let destination = destinationDirectory.appendingPathComponent(downloaded.fileName)
         let fileData = try Data(contentsOf: downloaded.temporaryURL)
         guard auth.authState == .verified, auth.authenticationRevision == authRevision else { throw FeaturePatchError.notAuthenticated }
@@ -2783,14 +1912,13 @@ final class FeaturePatchService: ObservableObject {
         try NetworkAccessGate.shared.validateGeneration(networkGeneration)
         guard auth.authState == .verified, auth.authenticationRevision == authRevision else { throw FeaturePatchError.notAuthenticated }
         patchStepMessage = kind == .mod ? "Đang ghi dữ liệu vào game..." : "Đang khôi phục dữ liệu gốc..."
-        do {
-            try await StorageEngineCoordinator.shared.writeFileInOperation(data: fileData, toPath: destination.path, operationID: operationID)
-        } catch let error as AirLiftError {
-            if error.requiresRePairing {
-                AirLiftGatekeeperManager.shared.triggerRePair(reason: error.localizedDescription)
-            }
-            throw NovaXControlError.message(error.localizedDescription)
-        }
+        try await StorageEngineCoordinator.shared.writeFileInOperation(data: fileData, toPath: destination.path,
+            operationID: operationID, validateAuthorization: {
+                guard auth.authState == .verified, auth.authenticationRevision == authRevision else {
+                    throw FeaturePatchError.notAuthenticated
+                }
+            })
+        guard auth.authState == .verified, auth.authenticationRevision == authRevision else { throw FeaturePatchError.notAuthenticated }
         defaults.set(downloaded.fileName, forKey: "codepatch_file_name_\(variant.rawValue)")
         defaults.set(kind == .mod, forKey: "codepatch_mod_written_\(variant.rawValue)")
         defaults.set(Date().timeIntervalSince1970,
@@ -2812,50 +1940,17 @@ final class FeaturePatchService: ObservableObject {
 }
 
 enum PatchRestoreError: LocalizedError {
-    case airLiftRestoreUnsupported
     case missingReceipt
     case recoveryRequired
-    case confirmationExpired
-    case retryNeedsRecovery(String)
     case disabledPendingRestore
-    case unassociatedHistory(UUID)
-
-    static func unassociatedProjectID(_ error: Error) -> UUID? {
-        var cause = error
-        for _ in 0..<4 {
-            guard let wrapped = cause as? PatchOperationError else { break }
-            cause = wrapped.underlying
-        }
-        if case .unassociatedHistory(let id) = cause as? PatchRestoreError { return id }
-        return nil
-    }
-
-    static func requiresRestoreReview(_ error: Error) -> Bool {
-        var cause = error
-        for _ in 0..<4 {
-            guard let wrapped = cause as? PatchOperationError else { break }
-            cause = wrapped.underlying
-        }
-        if case .retryNeedsRecovery = cause as? PatchRestoreError { return true }
-        if case .disabledPendingRestore = cause as? PatchRestoreError { return true }
-        return false
-    }
     var errorDescription: String? {
         switch self {
-        case .airLiftRestoreUnsupported:
-            return "Chưa thể khôi phục file gốc qua AirLift. Chức năng vẫn được đánh dấu đang bật. Để trở về bản gốc, hãy cài lại game hoặc dùng bản khôi phục chính thức phù hợp."
         case .missingReceipt:
             return "Không tìm thấy bản sao lưu để khôi phục. Trạng thái đang bật được giữ nguyên; hãy kiểm tra dữ liệu hoặc liên hệ hỗ trợ."
         case .recoveryRequired:
-            return "Có giao dịch cũ hoặc dữ liệu đã thay đổi. Hãy kiểm tra và khôi phục bản sao lưu của lần áp dụng trước khi bật lại."
-        case .unassociatedHistory:
-            return "Gói này còn lịch sử áp dụng trên thiết bị. Cần xác nhận khôi phục bản sao lưu cũ trước khi bật lại."
-        case .confirmationExpired:
-            return "Dữ liệu hoặc phiên đăng nhập đã thay đổi từ lúc kiểm tra. Hãy kiểm tra lại bản khôi phục trước khi xác nhận."
-        case .retryNeedsRecovery(let detail):
-            return "Chưa thể bật lại vì lần khôi phục trước chưa hoàn tất. \(detail)"
+            return "Có giao dịch cũ hoặc dữ liệu đã thay đổi. Chức năng được đánh dấu cần khôi phục; hãy tắt để khôi phục bản gốc trước khi bật lại."
         case .disabledPendingRestore:
-            return "Chưa thể bật lại: lần tắt trước chưa khôi phục xong. Hãy mở mục khôi phục và hoàn tất việc trả lại bản gốc trước."
+            return "Công tắc đã tắt nhưng file game chưa được khôi phục. Hãy chọn Thử khôi phục file trước khi bật lại."
         }
     }
 }

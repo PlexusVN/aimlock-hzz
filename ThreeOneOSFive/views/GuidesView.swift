@@ -51,26 +51,9 @@ struct GuidesView: View {
                     .padding(.top, 8)
                 }
             }
-            .appVideoNavigationSurface()
             .navigationTitle("Hướng dẫn")
             .navigationBarTitleDisplayMode(.inline)
             .tint(AppTheme.ink)
-            .toolbar {
-                ToolbarItem(placement: .navigationBarTrailing) {
-                    Button {
-                        Haptics.light()
-                        showSystemDashboard = true
-                    } label: {
-                        Image(systemName: "gearshape.fill")
-                            .font(.system(size: 15, weight: .bold))
-                            .foregroundStyle(AppTheme.ink)
-                            .frame(width: 32, height: 32)
-                            .background(AppTheme.paperRaised)
-                            .clipShape(Circle())
-                            .overlay(Circle().stroke(AppTheme.grey200, lineWidth: 1))
-                    }
-                }
-            }
             .refreshable {
                 await guideService.fetchGuides()
             }
@@ -94,17 +77,17 @@ struct GuidesView: View {
     private var headerBanner: some View {
         HStack(spacing: 14) {
             ZStack {
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
                     .fill(AppTheme.ink)
                     .frame(width: 56, height: 56)
                 Image(systemName: "play.rectangle.on.rectangle.fill")
                     .font(.system(size: 24, weight: .bold))
-                    .foregroundStyle(AppTheme.gamingBackground)
+                    .foregroundStyle(.white)
             }
 
             VStack(alignment: .leading, spacing: 4) {
                 Text("Trung tâm Hướng dẫn")
-                    .font(.system(size: 19, weight: .bold, design: .default))
+                    .font(.system(size: 19, weight: .bold, design: .rounded))
                     .foregroundStyle(AppTheme.ink)
                     .kerning(-0.4)
                 Text("Video hướng dẫn & bài viết chi tiết từ Admin")
@@ -116,9 +99,9 @@ struct GuidesView: View {
         }
         .padding(18)
         .background(AppTheme.paperRaised)
-        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
         .overlay(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
+            RoundedRectangle(cornerRadius: 22, style: .continuous)
                 .stroke(AppTheme.grey200, lineWidth: 1)
         )
         .shadow(color: Color.black.opacity(0.06), radius: 14, x: 0, y: 6)
@@ -180,7 +163,7 @@ private struct GuideCardView: View {
             }
 
             Text(guide.title)
-                .font(.system(size: 19, weight: .bold, design: .default))
+                .font(.system(size: 19, weight: .bold, design: .rounded))
                 .foregroundStyle(AppTheme.ink)
                 .kerning(-0.4)
                 .lineLimit(isExpanded ? nil : 3)
@@ -236,7 +219,7 @@ private struct GuideCardView: View {
                             .scaleEffect(isLikeAnimating ? 1.35 : 1.0)
 
                         Text("\(guide.likesCount)")
-                            .font(.system(size: 13, weight: .bold, design: .default))
+                            .font(.system(size: 13, weight: .bold, design: .rounded))
                             .foregroundStyle(AppTheme.ink)
                     }
                     .padding(.horizontal, 12)
@@ -265,9 +248,9 @@ private struct GuideCardView: View {
         }
         .padding(18)
         .background(AppTheme.paperRaised)
-        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
         .overlay(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
+            RoundedRectangle(cornerRadius: 20, style: .continuous)
                 .stroke(AppTheme.grey200, lineWidth: 1)
         )
         .shadow(color: Color.black.opacity(0.05), radius: 14, x: 0, y: 6)
@@ -282,7 +265,7 @@ private struct GuideCardView: View {
                     Text("VIDEO")
                         .font(.system(size: 10, weight: .heavy, design: .monospaced))
                 }
-                .foregroundStyle(AppTheme.gamingBackground)
+                .foregroundStyle(.white)
                 .padding(.horizontal, 9)
                 .padding(.vertical, 4)
                 .background(AppTheme.ink)
@@ -294,7 +277,7 @@ private struct GuideCardView: View {
                     Text("HÌNH ẢNH")
                         .font(.system(size: 10, weight: .heavy, design: .monospaced))
                 }
-                .foregroundStyle(AppTheme.gamingBackground)
+                .foregroundStyle(.white)
                 .padding(.horizontal, 9)
                 .padding(.vertical, 4)
                 .background(AppTheme.ink)
@@ -326,7 +309,7 @@ private struct GuideCardView: View {
                     LinearGradient(colors: [AppTheme.grey100, AppTheme.grey200],
                                    startPoint: .topLeading, endPoint: .bottomTrailing)
                         .aspectRatio(16/9, contentMode: .fit)
-                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
 
                     VStack(spacing: 8) {
                         ZStack {
@@ -335,7 +318,7 @@ private struct GuideCardView: View {
                                 .frame(width: 56, height: 56)
                             Image(systemName: "play.fill")
                                 .font(.system(size: 22, weight: .bold))
-                                .foregroundStyle(AppTheme.gamingBackground)
+                                .foregroundStyle(.white)
                                 .offset(x: 2)
                         }
 
@@ -345,10 +328,10 @@ private struct GuideCardView: View {
                     }
                 }
                 .overlay(
-                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    RoundedRectangle(cornerRadius: 14, style: .continuous)
                         .stroke(AppTheme.grey200, lineWidth: 1)
                 )
-                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
             }
             .buttonStyle(.plain)
         } else if guide.mediaType == "image", let urlStr = guide.mediaUrl, let imgURL = URL(string: urlStr) {
@@ -363,9 +346,9 @@ private struct GuideCardView: View {
                             .resizable()
                             .scaledToFit()
                             .frame(maxWidth: .infinity)
-                            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
                             .overlay(
-                                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                RoundedRectangle(cornerRadius: 14, style: .continuous)
                                     .stroke(AppTheme.grey200, lineWidth: 1)
                             )
                     case .failure:
@@ -377,13 +360,13 @@ private struct GuideCardView: View {
                         .foregroundStyle(AppTheme.grey500)
                         .frame(maxWidth: .infinity, minHeight: 120)
                         .background(AppTheme.grey50)
-                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
                     case .empty:
                         ProgressView()
                             .tint(AppTheme.ink)
                             .frame(maxWidth: .infinity, minHeight: 140)
                             .background(AppTheme.grey50)
-                            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
                     @unknown default:
                         EmptyView()
                     }

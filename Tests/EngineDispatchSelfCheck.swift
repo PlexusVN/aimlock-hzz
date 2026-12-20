@@ -22,7 +22,7 @@ enum Calls {
     static var lsAvailable = true
     static func reset() {
         events = []; mcmAvailable = true; mcmRoot = root; mcmLeaseActive = false; cachedRootExists = false; lsAvailable = true
-        UserDefaults.standard.removeObject(forKey:"astra.resolved_container.com.example.game")
+        UserDefaults.standard.removeObject(forKey:"novax.resolved_container.com.example.game")
         IOS27ContainerSession.root = nil
     }
 }
@@ -51,6 +51,11 @@ enum WorseQueryHelper {
     static func isScopeSupported(for path: String) -> Bool { true }
     static func withSandboxAccess<T>(for path: String, operation: () throws -> T) throws -> T { try operation() }
     static func acquireAccess(for path: String) throws -> Int64 { Calls.events.append("worse_query"); return 88 }
+}
+enum HotdogHelper {
+    static let isOSSupported = false
+    static func isScopeSupported(for path: String) -> Bool { false }
+    static func acquireAccess(for path: String) throws -> Int64 { 0 }
 }
 func MCMActivateContainerPath(_ cls: Int, _ id: String, _ group: Bool, _ error: inout NSString?) -> String? {
     precondition(cls == 2 && !group)
@@ -84,33 +89,32 @@ func log(_ text: String) {}
         for version in [(16,7,16),(17,7,9),(18,7,1),(26,6,1)] {
             AppInfo.versionTuple = version; AppInfo.osBuild = "fixture"
             Calls.reset(); Calls.cachedRootExists = true
-            UserDefaults.standard.set(Calls.root, forKey:"astra.resolved_container.\(id)")
+            UserDefaults.standard.set(Calls.root, forKey:"novax.resolved_container.\(id)")
             let cached = try ContainerStore.resolveAppContainerForPatch(bundleID:id)
             precondition(cached == Calls.root && Calls.mcmLeaseActive,
                          "cached UUID was treated as an active process lease on iOS \(version)")
             precondition(Calls.events == ["MHA-C2"], "cache stat bypassed fresh MHA-C2: \(Calls.events)")
             Calls.reset(); Calls.cachedRootExists = true; Calls.mcmRoot = Calls.freshRoot
-            UserDefaults.standard.set(Calls.root, forKey:"astra.resolved_container.\(id)")
+            UserDefaults.standard.set(Calls.root, forKey:"novax.resolved_container.\(id)")
             let updated = try ContainerStore.resolveAppContainerForPatch(bundleID:id)
             precondition(updated == Calls.freshRoot && Calls.mcmLeaseActive, "stale UUID overrode authoritative MCM root")
-            precondition(UserDefaults.standard.string(forKey:"astra.resolved_container.\(id)") == Calls.freshRoot,
+            precondition(UserDefaults.standard.string(forKey:"novax.resolved_container.\(id)") == Calls.freshRoot,
                          "fresh MCM root was not persisted")
             precondition(Calls.events == ["MHA-C2"], "stale path was trusted before MCM")
         }
         AppInfo.versionTuple = (16,7,16); AppInfo.osBuild = "fixture"
         Calls.reset(); Calls.cachedRootExists = true; Calls.mcmAvailable = false
-        UserDefaults.standard.set(Calls.root, forKey:"astra.resolved_container.\(id)")
+        UserDefaults.standard.set(Calls.root, forKey:"novax.resolved_container.\(id)")
         let fallback = try ContainerStore.resolveAppContainerForPatch(bundleID:id)
         precondition(fallback == Calls.root && !Calls.mcmLeaseActive, "failed MCM was falsely marked activated")
         precondition(Calls.events == ["MHA-C2","stat-cache"], "legacy cache fallback skipped MCM attempt")
         precondition(ContainerStore.grantContainerAccess(fallback) == -1,
                      "path-only iOS 16 fallback invented a separate sandbox handle")
         for v in [(26,6,2,""),(26,7,1,""),(26,7,2,""),(27,0,1,""),(27,1,0,""),
-                  (27,2,0,"24B5084k"),(27,2,0,"24B5089g"),(27,2,0,"24B5099f"),(27,2,0,""),
-                  (27,2,1,"24B119"),(27,3,0,"")] {
+                  (27,2,0,"24B5084k"),(27,2,0,"24B5089g"),(27,2,0,"24B5099f"),(27,2,0,"")] {
             AppInfo.versionTuple = (v.0,v.1,v.2); AppInfo.osBuild = v.3
             Calls.reset(); Calls.cachedRootExists = true
-            UserDefaults.standard.set(Calls.root, forKey:"astra.resolved_container.\(id)")
+            UserDefaults.standard.set(Calls.root, forKey:"novax.resolved_container.\(id)")
             do { _ = try ContainerStore.resolveAppContainerForPatch(bundleID:id); preconditionFailure("preparation bypassed") }
             catch WorseQueryError.preparationRequired {}
             precondition(Calls.events == ["prepared-root"])
@@ -120,10 +124,10 @@ func log(_ text: String) {}
             precondition(ContainerStore.grantContainerAccess(prepared) == 88 && Calls.events.last == "worse_query")
         }
         for v in [(18,7,2,""),(18,11,0,""),(26,7,3,""),(26,8,0,""),(17,8,0,""),
-                  (25,0,0,""),(27,4,0,"")] {
+                  (25,0,0,""),(27,2,1,"24B5099f"),(27,3,0,"")] {
             AppInfo.versionTuple = (v.0,v.1,v.2); AppInfo.osBuild = v.3
             Calls.reset(); Calls.cachedRootExists = true
-            UserDefaults.standard.set(Calls.root, forKey:"astra.resolved_container.\(id)")
+            UserDefaults.standard.set(Calls.root, forKey:"novax.resolved_container.\(id)")
             precondition(ContainerStore.resolveAppContainerPath(bundleID:id) == nil)
             do { _ = try ContainerStore.resolveAppContainerForPatch(bundleID:id); preconditionFailure("non-direct route reached 3105") }
             catch WorseQueryError.unsupportedOS {}

@@ -5,18 +5,14 @@ from pathlib import Path
 import sys
 root = Path(sys.argv[1])
 source = (root / 'ProtectedDownloadService.swift').read_text(encoding='utf-8')
-decoder_source = (root / 'ProtectedArtifactDecoder.swift').read_text(encoding='utf-8')
 def section(start, end):
     i = source.index(start)
     return source[i:source.index(end, i)]
-
-def decoder_section(start, end):
-    i = decoder_source.index(start)
-    return decoder_source[i:decoder_source.index(end, i)]
 prefix = r'''import Foundation
 import CryptoKit
 
 enum FeaturePatchError: Error { case notAuthenticated }
+enum ProtectedArtifactError: Error { case recipientKeyMismatch }
 struct PatchItem {
     var artifactID: String? = "10000000-0000-4000-8000-000000000001"
     var manifestDigest: String? = String(repeating:"a",count:64)
@@ -48,6 +44,7 @@ enum SecureAPIError: Error { case invalidEndpoint }
 }
 @MainActor final class RequestProofService {
     static let shared = RequestProofService()
+    func advanceCounter(fromServerValue value: Any?) throws {}
     func generateNonce() throws -> String { UUID().uuidString.replacingOccurrences(of:"-",with:"").lowercased() }
     func signRequest(request: inout URLRequest, sessionId: String, deviceKeyId: String,
                      identity: DeviceIdentityService) throws -> String {
@@ -59,21 +56,23 @@ enum SecureAPIError: Error { case invalidEndpoint }
             path: request.url!.path, bodySha256: String(repeating:"a",count:64),
             sessionId: sessionId, deviceKeyId: deviceKeyId, nonce: nonce,
             timestamp: Int64(Date().timeIntervalSince1970 * 1000), counter: 1)
-        request.setValue(nonce,forHTTPHeaderField:"X-Astra-Nonce")
-        request.setValue(deviceKeyId,forHTTPHeaderField:"X-Astra-Device-Key")
-        request.setValue(sessionId,forHTTPHeaderField:"X-Astra-Session")
-        request.setValue(signature,forHTTPHeaderField:"X-Astra-Signature")
+        request.setValue(nonce,forHTTPHeaderField:"X-NovaX-Nonce")
+        request.setValue(deviceKeyId,forHTTPHeaderField:"X-NovaX-Device-Key")
+        request.setValue(sessionId,forHTTPHeaderField:"X-NovaX-Session")
+        request.setValue(signature,forHTTPHeaderField:"X-NovaX-Signature")
         return nonce
     }
 }
 '''
 parts = [prefix, section('enum ProtectedDownloadError:', '@MainActor'),
-         decoder_section('struct ProtectedResponseTime {', 'struct ProtectedArtifactManifest'),
          section('@MainActor\nprivate final class ProtectedAuthContext','private struct ProtectedArtifactDescriptor'),
          section('private struct ProtectedArtifactDescriptor','// BEGIN RECOVERY CHALLENGE CONTRACT'),
          section('// BEGIN RECOVERY CHALLENGE CONTRACT','// END RECOVERY CHALLENGE CONTRACT'),
          section('private actor ProtectedRequestGate','@MainActor\nfinal class ProtectedDownloadService')]
 parts.append((root / 'ProtectedReleaseLease.swift').read_text(encoding='utf-8'))
+decoder = (root / 'ProtectedArtifactDecoder.swift').read_text(encoding='utf-8')
+parts.append(decoder[decoder.index('struct ProtectedResponseTime {'):
+                     decoder.index('struct ProtectedArtifactManifest:')])
 api = (root / 'SecureAPIClient.swift').read_text(encoding='utf-8')
 parts.append(api[api.index('enum SecureAPIEndpointPolicy {'):api.index('/// Validate before attaching credentials')])
 utils = (root.parent / 'views/SecurityUtils.swift').read_text(encoding='utf-8')

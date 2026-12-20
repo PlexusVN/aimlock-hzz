@@ -4,6 +4,8 @@ enum AppInfo {
     static let versionTuple = (major: 16, minor: 0, patch: 0)
     static let osBuild = "fixture"
 }
+enum WorseQueryHelper { static let isAvailable = false }
+enum HotdogHelper { static let isOSSupported = false }
 
 @main struct IOSCompatibilitySelfCheck {
     static func main() {
@@ -11,7 +13,7 @@ enum AppInfo {
         for (major,minor,patch,expected) in [(16,7,0,false),(17,0,0,false),(18,7,2,false),
             (26,0,0,false),(26,6,0,false),(26,6,1,false),(26,6,2,true),(26,6,9,true),
             (26,7,0,true),(26,7,1,true),(26,7,2,true),(26,7,3,false),(26,8,0,false),
-            (27,0,1,true),(27,1,0,true),(27,3,0,true),(27,4,0,false)] {
+            (27,0,1,true),(27,1,0,true),(27,3,0,false)] {
             precondition(Policy.requiresWorseQueryPreparation(major:major,minor:minor,patch:patch,build:"")==expected,
                          "preparation boundary changed: \(major).\(minor).\(patch)")
         }
@@ -38,13 +40,9 @@ enum AppInfo {
             precondition(Policy.requiresWorseQueryPreparation(major:27,minor:2,patch:0,build:build))
             precondition(Policy.supportsWorseQuery(major:27,minor:2,patch:0,build:build))
             precondition(Policy.accessProvider(major:27,minor:2,patch:0,build:build) == .worseQuery,
-                         "AirLift beta restriction leaked into worse_query routing")
-            precondition(Policy.storageMode(major:27,minor:2,patch:1,build:build) == .direct)
-            precondition(Policy.storageMode(major:27,minor:3,patch:0,build:build) == .direct)
-            precondition(Policy.usesViet99BQCore(major:27,minor:2,patch:1))
-            precondition(Policy.usesViet99BQCore(major:27,minor:3,patch:0))
-            precondition(!Policy.usesViet99BQCore(major:27,minor:2,patch:0))
-            precondition(!Policy.usesViet99BQCore(major:27,minor:4,patch:0))
+                         "unexpected worse_query routing result")
+            precondition(Policy.storageMode(major:27,minor:2,patch:1,build:build) == .unsupported)
+            precondition(Policy.storageMode(major:27,minor:3,patch:0,build:build) == .unsupported)
         }
         var comparisons = 0
         let builds = ["", "24A5355q", "24A5370h", "24A5380h", "24A5390f", "24A435", "24B5084k", "24B5089g", "24B5099f"]
@@ -69,9 +67,6 @@ enum AppInfo {
                                     "permission probe changed engine for \(major).\(minor).\(patch) \(build)")
                             }
                         }
-                        if provider == .airLift {
-                            precondition((major == 18 || major == 26) && Policy.pairingMode(for:mode,major:major) == .importedFile)
-                        }
                         comparisons += 1
                     }
                 }
@@ -85,17 +80,17 @@ enum AppInfo {
         }
         precondition(Policy.accessProvider(major:26,minor:6,patch:1,build:"") == .legacy3105)
         precondition(Policy.accessProvider(major:26,minor:6,patch:2,build:"") == .worseQuery)
-        precondition(Policy.accessProvider(major:26,minor:7,patch:3,build:"") == .airLift)
-        precondition(Policy.accessProvider(major:18,minor:7,patch:2,build:"") == .airLift)
+        precondition(Policy.accessProvider(major:26,minor:7,patch:3,build:"") == .unsupported)
+        precondition(Policy.accessProvider(major:18,minor:7,patch:2,build:"") == .unsupported)
         precondition(Policy.accessProvider(major:17,minor:8,patch:0,build:"") == .unsupported)
         print("[PASS] \(comparisons) OS/build comparisons against upstream 3105, fixed engine priority under all sandbox/App Group states")
         precondition(Policy.storageMode(major:26, minor:6, patch:1, build:"") == .direct)
         precondition(Policy.pairingMode(major:26, minor:6, patch:2, build:"") == .none)
         precondition(Policy.pairingMode(major:26, minor:7, patch:0, build:"") == .none)
         precondition(Policy.pairingMode(major:26, minor:7, patch:2, build:"") == .none)
-        precondition(Policy.pairingMode(major:26, minor:8, patch:0, build:"") == .importedFile)
+        precondition(Policy.pairingMode(major:26, minor:8, patch:0, build:"") == .unavailable)
         precondition(Policy.storageMode(major:18, minor:7, patch:1, build:"") == .direct)
-        precondition(Policy.pairingMode(major:18, minor:7, patch:2, build:"") == .importedFile)
-        print("[PASS] Strict 3105 / worse_query / AirLift routing; iTech BQCore candidates 27.2.1–27.3.x, 27.4+ blocked; grants still require device validation")
+        precondition(Policy.pairingMode(major:18, minor:7, patch:2, build:"") == .unavailable)
+        print("[PASS] Strict 3105 / worse_query routing; unsupported versions fail closed")
     }
 }

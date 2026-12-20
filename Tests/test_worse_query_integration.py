@@ -9,7 +9,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from check_airlift_pairing_finish import extract_function
+from source_extract import extract_function
 
 ROOT = Path(__file__).resolve().parents[1]
 HELPERS = ROOT / 'ThreeOneOSFive/helpers'
@@ -22,7 +22,7 @@ class IntegrationContracts(unittest.TestCase):
                        'com.apple.security.application-groups', 'CFBridgingRelease(value)']:
             self.assertIn(symbol, native)
         helper = (HELPERS / 'WorseQueryHelper.swift').read_text(encoding='utf-8')
-        self.assertLess(helper.index('AstraSignedApplicationGroups()'), helper.index('group.com.novax.app'))
+        self.assertLess(helper.index('NovaXSignedApplicationGroups()'), helper.index('group.com.novax.app'))
         self.assertIn('ExploitSupportPolicy.supportsWorseQuery(', helper)
         self.assertNotIn('build <=', helper)
 
@@ -34,9 +34,8 @@ class IntegrationContracts(unittest.TestCase):
         self.assertIn('defer { handles.reversed().forEach { sandbox_extension_release_handle($0) } }', body)
         self.assertLess(body.index('acquireAccess(for: path)'), body.index('try operation(roots)'))
         coordinator = (HELPERS / 'StorageEngineCoordinator.swift').read_text(encoding='utf-8')
-        direct = coordinator.split('func applyPatchProject(')[1].split('guard isAirLiftActive')[0]
-        self.assertIn('DevicePatchService.apply(project: project, preparedContainers: roots,', direct)
-        self.assertIn('allowOverlappingTargets: allowOverlappingTargets', direct)
+        direct = coordinator.split('func applyPatchProject(')[1]
+        self.assertIn('DevicePatchService.apply(project: project, preparedContainers: roots)', direct)
         self.assertNotIn('UserDefaults.standard.set(true', direct)
 
     def test_native_query_constants_and_symlink_lifecycle(self):
@@ -49,17 +48,6 @@ class IntegrationContracts(unittest.TestCase):
         self.assertIn('@finally', native)
         self.assertIn('resources.free_query(resources.query)', native)
         self.assertIn('if (resources.changed_caches) clean_symlink(group)', native)
-
-    def test_missing_group_and_no_vpn_do_not_reach_native_timeout(self):
-        client = (HELPERS / 'AirTrafficProtocolClient.swift').read_text(encoding='utf-8')
-        guard = client.split('private func verifyTransportAndPairing()')[1].split('private func activePairingPath()')[0]
-        self.assertIn('try requireSelectedProvider()', guard)
-        provider_guard = client.split('private func requireSelectedProvider()')[1].split('private func verifyTransportAndPairing()')[0]
-        self.assertIn('currentAccessProvider == .airLift', provider_guard)
-        tunnel = (HELPERS / 'AirLiftTunnelManager.swift').read_text(encoding='utf-8')
-        self.assertNotIn('hasAnyTunnelInterface()', tunnel)
-        self.assertIn('guard Self.hasTunnelRoute(to: host) else { continue }', tunnel)
-        self.assertNotIn('else if rsdProbe.reachable', tunnel)
 
     def test_discovery_has_no_artificial_inode_cutoff_or_parent_application_grant(self):
         helper = (HELPERS / 'WorseQueryHelper.swift').read_text(encoding='utf-8')
@@ -127,8 +115,8 @@ class IntegrationContracts(unittest.TestCase):
         code += merger.split('enum ContainerAccessPolicy {')[0].replace('import Foundation', '')
         code += '\nenum PatchPathValidator {\n' + extract_function(validator, 'static func canonicalBundleIdentifier(') + '\n}\n'
         code += store.split('// BEGIN CONTAINER IDENTITY EVIDENCE', 1)[1].split('// END CONTAINER IDENTITY EVIDENCE', 1)[0]
-        code += '\nenum ContainerStore {\nstatic let discoveryLock = NSLock()\nprivate static var worseQueryResume: [String: (next: UInt64, maximum: UInt64)] = [:]\nprivate static var worseQueryGeneralCandidates: [String] = []\nstatic let appDataRoot = "/var/mobile/Containers/Data/Application"\n'
-        for signature in ['static func prepareWorseQueryFilesystemAccess(', 'static func prepareIOS27Access(', 'static func resolveAppContainerForPatch(',
+        code += '\nenum ContainerStore {\nstatic let discoveryLock = NSLock()\nprivate static var worseQueryResume: [String: (next: UInt64, maximum: UInt64)] = [:]\nstatic let appDataRoot = "/var/mobile/Containers/Data/Application"\n'
+        for signature in ['static func prepareIOS27Access(', 'static func resolveAppContainerForPatch(',
                           'static func isApplicationContainerPath(', 'static func metadataPath(', 'static func readWorseQueryIdentity(']:
             code += extract_function(store, signature).replace('ContainerScanProgress.shared', 'DiscoveryFixture.progress') + '\n'
         code += 'static func resolveAppContainerPath(bundleID: String, allowMetadataScan: Bool = true, retainAccess: Bool = true) -> String? { DiscoveryFixture.legacyCalls += 1; return nil }\n}\n'
@@ -139,15 +127,6 @@ class IntegrationContracts(unittest.TestCase):
             subprocess.run(['swiftc', str(source), str(HELPERS / 'ContainerScanProgress.swift'),
                             str(HELPERS / 'IOS27ContainerPreparation.swift'), str(ROOT / 'Tests/ContainerDiscoverySelfCheck.swift'),
                             '-o', str(binary)], check=True)
-            subprocess.run([str(binary)], check=True)
-
-    @unittest.skipUnless(sys.platform == 'darwin' and shutil.which('swiftc'), 'requires macOS Swift/Combine')
-    def test_actual_general_preparation_cancel_and_late_completion(self):
-        with tempfile.TemporaryDirectory() as folder:
-            binary = Path(folder) / 'general-preparation-races'
-            subprocess.run(['swiftc', '-swift-version', '5', str(HELPERS / 'ContainerScanProgress.swift'),
-                            str(HELPERS / 'IOS27ContainerPreparation.swift'),
-                            str(ROOT / 'Tests/GeneralPreparationRaceSelfCheck.swift'), '-o', str(binary)], check=True)
             subprocess.run([str(binary)], check=True)
 
     @unittest.skipUnless(sys.platform == 'darwin' and shutil.which('swiftc'), 'requires macOS Swift')
@@ -167,16 +146,27 @@ class IntegrationContracts(unittest.TestCase):
         self.assertLess(resolver.index('IOS27ContainerSession.path'), resolver.index('resolveAppContainerPath('))
         scan = extract_function(store, 'static func prepareIOS27Access(')
         self.assertNotIn('MCMActivateContainerPath(', scan)
-        self.assertIn('MCMContainerPathForWorseQuery(', scan)
-        self.assertIn('containerPathForBundleID(', scan)
+        self.assertIn('MCMContainerPathForWorseQuery(2, bundleID, false', scan)
+        self.assertIn('containerPathForBundleID(bundleID)', scan)
+        self.assertLess(scan.index('MCMContainerPathForWorseQuery('), scan.index('enumeratePaths('))
+        self.assertIn('evidence.identifier == nil || evidence.identifier == boundBundleID', scan)
+        self.assertIn('source: "mcm_bundle_id"', scan)
         self.assertIn('chunkSize: UInt64 = 50_000', scan)
         self.assertIn('checkpoint(sessionID', scan)
         self.assertIn('currentAccessProvider == .legacy3105', store.split('private static var shouldUseBadQuery: Bool')[1].split('private static let')[0])
         native_mcm = (ROOT / 'ThreeOneOSFive/exploit/mcm_bridge.m').read_text(encoding='utf-8')
         activate = extract_function(native_mcm, 'NSString *MCMActivateContainerPath(')
-        self.assertLess(activate.index('!AstraUses3105ContainerAccess()'), activate.index('MCMActiveLeases()'))
+        self.assertLess(activate.index('!NovaXUses3105ContainerAccess()'), activate.index('MCMActiveLeases()'))
         service = (HELPERS / 'FeaturePatchService.swift').read_text(encoding='utf-8')
-        self.assertGreaterEqual(service.count('try await DirectPatchExecutor.run(validation:'), 3)
+        apply = extract_function(service, 'private func applyPatchInOperation(')
+        self.assertIn('try await DirectPatchExecutor.run(validation:', apply)
+        self.assertNotIn('try? NetworkAccessGate', apply)
+        self.assertLess(apply.index('DevicePatchService.prepareContainers('),
+                        apply.index('let networkGeneration = try await NetworkAccessGate.shared.requireAllowed()'))
+        restore = extract_function(service, 'private func restorePatchInOperation(')
+        self.assertIn('DirectPatchExecutor.run(requiresNetwork: false, validation:', restore)
+        self.assertIn('auth.authenticationRevision == authRevision', restore)
+        self.assertNotIn('try? NetworkAccessGate', restore)
 
     def test_ipa_keeps_requested_entitlements_and_rejects_missing_native_code(self):
         workflow = (ROOT / '.github/workflows/build.yml').read_text(encoding='utf-8')
@@ -184,7 +174,7 @@ class IntegrationContracts(unittest.TestCase):
         self.assertLess(stage, workflow.index('- name: Package IPA'))
         self.assertIn('--entitlements ThreeOneOSFive/ThreeOneOSFive.entitlements', workflow[stage:])
         self.assertIn('codesign -d --entitlements :-', workflow[stage:])
-        for symbol in ['_worse_query', '_worse_query_release', '_AstraSignedApplicationGroups']:
+        for symbol in ['_worse_query', '_worse_query_release', '_NovaXSignedApplicationGroups']:
             self.assertIn('nm -j "$APP_NAME/$EXECUTABLE" | grep -Fx "' + symbol + '"', workflow)
 
     @unittest.skipUnless(sys.platform == 'darwin' and shutil.which('swiftc'), 'requires macOS Swift compiler')

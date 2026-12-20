@@ -4,6 +4,7 @@ import CryptoKit
 import Security
 import CommonCrypto
 import CFNetwork
+import Network
 
 // MARK: - Keychain helpers (default signing access group; no hard-coded Team ID)
 
@@ -113,7 +114,7 @@ enum NetworkSecurityError: LocalizedError {
     var errorDescription: String? {
         switch self {
         case .proxyConfigured:
-            return "Lỗi hệ thống: phát hiện HTTP/HTTPS proxy. Hãy tắt ProxyPin, proxy hoặc VPN bắt gói tin rồi thử lại. LocalDevVPN của AirLift vẫn được hỗ trợ."
+            return "Phát hiện proxy HTTP/HTTPS, SOCKS hoặc proxy tự động. Hãy tắt proxy bắt gói tin rồi thử lại. Kết nối VPN hợp lệ vẫn được hỗ trợ."
         case .tlsInterceptionDetected:
             return "Không thể xác minh chứng chỉ máy chủ. Nếu đang dùng ProxyPin hoặc proxy HTTPS, hãy tắt proxy rồi kiểm tra lại."
         case .connectionUnverified:
@@ -122,8 +123,8 @@ enum NetworkSecurityError: LocalizedError {
     }
 }
 
-enum AstraServerTrust {
-    static let protectedHost = AppSecurityConfiguration.apiHost
+enum NovaXServerTrust {
+    static let protectedHost = "aimlockhzz.site"
 
     static let leafCertificatePins = AppSecurityConfiguration.tlsCertificatePins
 
@@ -132,7 +133,6 @@ enum AstraServerTrust {
         SecTrustSetPolicies(trust, SecPolicyCreateSSL(true, host as CFString))
         var trustError: CFError?
         guard SecTrustEvaluateWithError(trust, &trustError) else { return false }
-
         if let chain = SecTrustCopyCertificateChain(trust) as? [SecCertificate] {
             for certificate in chain {
                 let der = SecCertificateCopyData(certificate) as Data
@@ -165,12 +165,13 @@ final class CertPinningDelegate: NSObject, URLSessionTaskDelegate {
     private func handle(_ challenge: URLAuthenticationChallenge,
                         completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {
         guard challenge.protectionSpace.authenticationMethod == NSURLAuthenticationMethodServerTrust,
-              challenge.protectionSpace.host.caseInsensitiveCompare(AstraServerTrust.protectedHost) == .orderedSame,
+              challenge.protectionSpace.host.caseInsensitiveCompare(NovaXServerTrust.protectedHost) == .orderedSame,
               let trust = challenge.protectionSpace.serverTrust else {
             completionHandler(.cancelAuthenticationChallenge, nil)
             return
         }
-        guard AstraServerTrust.accepts(trust, host: challenge.protectionSpace.host) else {
+        guard NovaXServerTrust.accepts(trust, host: challenge.protectionSpace.host) else {
+            NotificationCenter.default.post(name: .novaxNetworkAccessInvalidated, object: nil)
             Task { @MainActor in NetworkAccessGate.shared.recordCertificateFailure() }
             completionHandler(.cancelAuthenticationChallenge, nil)
             return
@@ -217,12 +218,12 @@ private final class ProxyProbeDelegate: NSObject, URLSessionTaskDelegate {
     private func handle(_ challenge: URLAuthenticationChallenge,
                         completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {
         guard challenge.protectionSpace.authenticationMethod == NSURLAuthenticationMethodServerTrust,
-              challenge.protectionSpace.host.caseInsensitiveCompare(AstraServerTrust.protectedHost) == .orderedSame,
+              challenge.protectionSpace.host.caseInsensitiveCompare(NovaXServerTrust.protectedHost) == .orderedSame,
               let trust = challenge.protectionSpace.serverTrust else {
             completionHandler(.cancelAuthenticationChallenge, nil)
             return
         }
-        let accepted = AstraServerTrust.accepts(trust, host: challenge.protectionSpace.host)
+        let accepted = NovaXServerTrust.accepts(trust, host: challenge.protectionSpace.host)
         lock.lock()
         verifiedTrust = verifiedTrust || accepted
         rejectedTrust = rejectedTrust || !accepted
@@ -241,14 +242,46 @@ private final class ProxyProbeDelegate: NSObject, URLSessionTaskDelegate {
 
 final class NetworkSecurityGuard {
     static let shared = NetworkSecurityGuard()
+    private var pathMonitor: NWPathMonitor?
+    private let pathMonitorLock = NSLock()
 
     private init() {}
 
+    func observePathChanges(_ onChange: @escaping @Sendable () -> Void) {
+        pathMonitorLock.lock(); defer { pathMonitorLock.unlock() }
+        guard pathMonitor == nil else { return }
+        let monitor = NWPathMonitor()
+        var lastSignature: String?
+        monitor.pathUpdateHandler = { path in
+            let ifaces = path.availableInterfaces.map { "\($0.type):\($0.name)" }.sorted().joined(separator: ",")
+            let sig = "\(path.status)|\(ifaces)"
+            if let prev = lastSignature, prev == sig { return }
+            let isFirst = (lastSignature == nil)
+            lastSignature = sig
+            if !isFirst { onChange() }
+        }
+        pathMonitor = monitor
+        monitor.start(queue: DispatchQueue(label: "novax.network-path-monitor", qos: .userInitiated))
+    }
+
     func requireSafeConnection() async throws {
+        try Task.checkCancellation()
         switch await probeConnection() {
         case .allowed: return
         case .blocked(let message), .unavailable(let message):
             throw NetworkAccessError.denied(message)
+        }
+    }
+
+    /// Check before each credential-bearing operation, including requests which
+    /// reuse an already established TLS connection. A VPN interface alone is
+    /// not proxy evidence; only explicit system proxy configuration is denied.
+    static func requireNoSystemProxy() throws {
+        guard AppSecurityConfiguration.networkProtectionEnforced else { return }
+        if hasExplicitSystemProxy() {
+            NotificationCenter.default.post(name: .novaxNetworkAccessInvalidated, object: nil)
+            Task { @MainActor in NetworkAccessGate.shared.rejectProxyConfiguration() }
+            throw NetworkSecurityError.proxyConfigured
         }
     }
 
@@ -257,6 +290,7 @@ final class NetworkSecurityGuard {
     /// server-trust challenge was verified, the result remains unavailable.
     /// The probe never calls SecureAPIClient and never carries API credentials.
     func probeConnection() async -> NetworkProbeResult {
+        if !AppSecurityConfiguration.networkProtectionEnforced { return .allowed }
         if Self.hasExplicitSystemProxy() {
             return .blocked(NetworkSecurityError.proxyConfigured.localizedDescription)
         }
@@ -275,7 +309,7 @@ final class NetworkSecurityGuard {
         let session = URLSession(configuration: configuration, delegate: delegate, delegateQueue: nil)
         defer { session.invalidateAndCancel() }
 
-        guard let url = URL(string: AppSecurityConfiguration.apiOrigin + "/Nova-logo.png?network_probe=\(UUID().uuidString)") else {
+        guard let url = URL(string: "https://zynox.click/Nova-logo.png?network_probe=\(UUID().uuidString)") else {
             return .unavailable(NetworkSecurityError.connectionUnverified.localizedDescription)
         }
         var request = URLRequest(url: url)
@@ -297,7 +331,7 @@ final class NetworkSecurityGuard {
             }
             guard !Task.isCancelled, delegate.verifiedPinnedTrust,
                   let http = response as? HTTPURLResponse, http.statusCode == 200,
-                  http.url?.host?.caseInsensitiveCompare(AstraServerTrust.protectedHost) == .orderedSame else {
+                  http.url?.host?.caseInsensitiveCompare(NovaXServerTrust.protectedHost) == .orderedSame else {
                 return .unavailable(NetworkSecurityError.connectionUnverified.localizedDescription)
             }
             return .allowed
@@ -309,16 +343,49 @@ final class NetworkSecurityGuard {
         }
     }
 
-    private static func hasExplicitSystemProxy() -> Bool {
-        guard let settings = CFNetworkCopySystemProxySettings()?.takeRetainedValue() as? [String: Any] else {
+    static func hasExplicitSystemProxy() -> Bool {
+        guard let rawSettings = CFNetworkCopySystemProxySettings()?.takeRetainedValue() else {
             return false
         }
+        if let settings = rawSettings as? [String: Any], SystemProxyPolicy.hasExplicitProxy(settings) {
+            return true
+        }
+        // Also evaluate per-URL proxy resolution (e.g. PAC / domain-scoped rules
+        // used by ProxyPin, Shadowrocket, Surge, or Quantumult X) against the API
+        // origin. A route-only device transport resolves to kCFProxyTypeNone.
+        if let apiURL = URL(string: AppSecurityConfiguration.apiOrigin),
+           let proxies = CFNetworkCopyProxiesForURL(apiURL as CFURL, rawSettings).takeRetainedValue() as? [[String: Any]] {
+            let noneType = kCFProxyTypeNone as String
+            let typeKey = kCFProxyTypeKey as String
+            for entry in proxies {
+                if let proxyType = entry[typeKey] as? String, proxyType != noneType {
+                    return true
+                }
+            }
+        }
+        return false
+    }
+}
 
+/// The keys below are the dictionary schema returned by CFNetwork. Keeping
+/// parsing separate permits deterministic tests for global and scoped settings.
+enum SystemProxyPolicy {
+    static func hasExplicitProxy(_ settings: [String: Any]) -> Bool {
         func dictionaryHasProxy(_ dictionary: [String: Any]) -> Bool {
             func enabled(_ key: String) -> Bool {
                 if let number = dictionary[key] as? NSNumber { return number.boolValue }
                 if let boolean = dictionary[key] as? Bool { return boolean }
                 return false
+            }
+            func explicitlyDisabled(_ key: String) -> Bool {
+                if let number = dictionary[key] as? NSNumber { return !number.boolValue }
+                if let boolean = dictionary[key] as? Bool { return !boolean }
+                return false
+            }
+            func nonEmptyHost(_ key: String, enableKey: String) -> Bool {
+                guard !explicitlyDisabled(enableKey),
+                      let value = dictionary[key] as? String else { return false }
+                return !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             }
             // Several CFNetwork proxy constants are marked unavailable for an
             // iOS deployment target even though the settings dictionary uses
@@ -329,14 +396,17 @@ final class NetworkSecurityGuard {
                 || enabled("SOCKSEnable")
                 || enabled("ProxyAutoConfigEnable")
                 || enabled("ProxyAutoDiscoveryEnable")
+                || nonEmptyHost("HTTPProxy", enableKey: "HTTPEnable")
+                || nonEmptyHost("HTTPSProxy", enableKey: "HTTPSEnable")
+                || nonEmptyHost("SOCKSProxy", enableKey: "SOCKSEnable")
+                || nonEmptyHost("ProxyAutoConfigURLString", enableKey: "ProxyAutoConfigEnable")
         }
 
         if dictionaryHasProxy(settings) { return true }
 
         // Wi-Fi/manual proxies can be reported only inside __SCOPED__. Inspect
         // every interface, including utun, but only react to explicit proxy
-        // flags. LocalDevVPN configures a route to 10.7.0.1 and no proxy flags,
-        // so its AirLift tunnel remains allowed.
+        // flags.
         if let scoped = settings["__SCOPED__"] as? [String: Any] {
             for value in scoped.values {
                 if let dictionary = value as? [String: Any], dictionaryHasProxy(dictionary) {
@@ -349,7 +419,7 @@ final class NetworkSecurityGuard {
 }
 
 // Legacy API (backward compat)
-var expectedServerPin: String { AppSecurityConfiguration.tlsLeafPin }
+var expectedServerPin: String { "7NfgIVpP+fdJQCMiloG7ljIWxP5OZEiAGfsc6+jgcQA=" }
 
 // MARK: - Device Utils
 
@@ -358,7 +428,7 @@ enum StableDeviceHWID {
     private static let lock = NSLock()
     private static let tag = "deviceHwid"
     private static let fallbackTag = "deviceHwidFallbackV1"
-    private static let fallbackPrefix = "ASTRA-HWID-v1-"
+    private static let fallbackPrefix = "NOVAX-HWID-v1-"
 
     private struct SavedHWID {
         let value: String
@@ -399,11 +469,12 @@ enum StableDeviceHWID {
     }
 
     private struct SavedPair {
-        var primary: Data?, mirror: Data?
-        var primaryError: Error?, mirrorError: Error?
+        var primary: Data?, mirror: Data?, backup: Data?
+        var primaryError: Error?, mirrorError: Error?, backupError: Error?
     }
 
-    private static func readPair(_ primary: DeviceIdentityStorage?, _ mirror: DeviceIdentityStorage?, tag: String) -> SavedPair {
+    private static func readPair(_ primary: DeviceIdentityStorage?, _ mirror: DeviceIdentityStorage?,
+                                 _ backup: DeviceIdentityStorage? = nil, tag: String) -> SavedPair {
         var pair = SavedPair()
         if let primary {
             do { pair.primary = try primary.read(tag) } catch { pair.primaryError = error }
@@ -411,70 +482,84 @@ enum StableDeviceHWID {
         if let mirror {
             do { pair.mirror = try mirror.read(tag) } catch { pair.mirrorError = error }
         }
+        if let backup {
+            do { pair.backup = try backup.read(tag) } catch { pair.backupError = error }
+        }
         return pair
     }
 
     private static func selected(_ pair: SavedPair, parse: (Data) throws -> SavedHWID) throws -> SavedHWID? {
-        let primary = pair.primary.flatMap { try? parse($0) }
-        let mirror = pair.mirror.flatMap { try? parse($0) }
-        if let primary, let mirror, primary.identity != mirror.identity {
+        var values: [SavedHWID] = []
+        for data in [pair.primary, pair.mirror, pair.backup].compactMap({ $0 }) {
+            if let value = try? parse(data) { values.append(value) }
+        }
+        if let first = values.first, values.dropFirst().contains(where: { $0.identity != first.identity }) {
             throw DeviceIdentityError.ambiguousIdentity
         }
-        return primary ?? mirror
+        return values.first
     }
 
     /// Synchronize only missing or already-valid copies. Invalid bytes remain
     /// untouched for diagnosis; a read failure never authorizes overwriting.
     private static func synchronize(_ value: SavedHWID, pair: SavedPair,
                                     primary: DeviceIdentityStorage?, mirror: DeviceIdentityStorage?,
+                                    backup: DeviceIdentityStorage? = nil,
                                     tag: String, parse: (Data) throws -> SavedHWID) {
         let bytes = Data(value.value.utf8)
         if pair.primary == nil, pair.primaryError == nil { try? primary?.write(tag, bytes) }
         if pair.mirrorError == nil,
            pair.mirror == nil || pair.mirror.flatMap({ try? parse($0) }) != nil,
            pair.mirror != bytes { try? mirror?.write(tag, bytes) }
+        if pair.backupError == nil,
+           pair.backup == nil || pair.backup.flatMap({ try? parse($0) }) != nil,
+           pair.backup != bytes { try? backup?.write(tag, bytes) }
     }
 
     private static func persistFallback(primary: DeviceIdentityStorage?, mirror: DeviceIdentityStorage?,
+                                        backup: DeviceIdentityStorage? = nil,
                                         generate: () -> UUID) throws -> String {
         let value = fallbackPrefix + generate().uuidString
         let bytes = Data(value.utf8)
         var firstError: Error?
-        // Re-read any persisted value before writing its mirror, including a
-        // failed-insert winner. The outer lock serializes this app process.
-        if let primary {
-            do { try primary.write(fallbackTag, bytes) } catch { firstError = error }
-            let pair = readPair(primary, mirror, tag: fallbackTag)
-            if let stored = try selected(pair, parse: validatedFallback) {
-                synchronize(stored, pair: pair, primary: primary, mirror: mirror,
-                            tag: fallbackTag, parse: validatedFallback)
-                return stored.value
-            }
-            if pair.primary != nil || pair.mirror != nil { throw DeviceIdentityError.invalidIdentity }
-            if let error = pair.primaryError { throw error }
-            if let error = pair.mirrorError { throw error }
+        let initial = readPair(primary, mirror, backup, tag: fallbackTag)
+        // Try every durable backend. A missing entitlement or a transient
+        // Keychain outage must not prevent the application-private mirrors
+        // from publishing a usable HWID.
+        // Do not write into a backend whose existing value could not be read;
+        // that protects a hidden, previously registered HWID from replacement.
+        let candidates: [(DeviceIdentityStorage?, Error?)] = [
+            (primary, initial.primaryError),
+            (mirror, initial.mirrorError),
+            (backup, initial.backupError)
+        ]
+        for (target, readError) in candidates {
+            guard let target, readError == nil else { continue }
+            do { try target.write(fallbackTag, bytes) }
+            catch { if firstError == nil { firstError = error } }
         }
-        if let mirror {
-            do { try mirror.write(fallbackTag, bytes) } catch { throw error }
-            let pair = readPair(primary, mirror, tag: fallbackTag)
-            if let stored = try selected(pair, parse: validatedFallback) { return stored.value }
-            if let error = pair.mirrorError { throw error }
-            if let error = pair.primaryError { throw error }
-            throw DeviceIdentityError.invalidIdentity
+        let pair = readPair(primary, mirror, backup, tag: fallbackTag)
+        if let stored = try selected(pair, parse: validatedFallback) {
+            synchronize(stored, pair: pair, primary: primary, mirror: mirror, backup: backup,
+                        tag: fallbackTag, parse: validatedFallback)
+            return stored.value
         }
-        throw firstError ?? DeviceIdentityError.identityMissing
+        if let error = pair.primaryError ?? pair.mirrorError ?? pair.backupError ?? firstError { throw error }
+        throw DeviceIdentityError.invalidIdentity
     }
 
-    /// The mirror contains a public HWID only, never keys, license or credentials.
-    /// A primary read error without a known saved ID must not create a new device.
+    /// The mirrors contain a public HWID only, never keys, license or credentials.
+    /// A valid saved identity always wins. When all saved copies are absent or
+    /// malformed, the dedicated fallback stores may publish a new UUID without
+    /// overwriting the original identity evidence.
     static func resolve(storage: DeviceIdentityStorage, vendorID: String?,
                         mirror: DeviceIdentityStorage? = nil,
                         fallbackStorage: DeviceIdentityStorage? = nil,
                         fallbackMirror: DeviceIdentityStorage? = nil,
+                        fallbackBackup: DeviceIdentityStorage? = nil,
                         generateFallback: () -> UUID = { UUID() }) throws -> String {
         lock.lock(); defer { lock.unlock() }
         let regular = readPair(storage, mirror, tag: tag)
-        let fallback = readPair(fallbackStorage, fallbackMirror, tag: fallbackTag)
+        let fallback = readPair(fallbackStorage, fallbackMirror, fallbackBackup, tag: fallbackTag)
         let regularValue = try selected(regular, parse: validated)
         let fallbackValue = try selected(fallback, parse: validatedFallback)
         if regularValue != nil && fallbackValue != nil {
@@ -488,21 +573,35 @@ enum StableDeviceHWID {
         }
         if let fallbackValue {
             synchronize(fallbackValue, pair: fallback, primary: fallbackStorage, mirror: fallbackMirror,
+                        backup: fallbackBackup,
                         tag: fallbackTag, parse: validatedFallback)
             return fallbackValue.value
         }
-        // Unknown/inaccessible data must not be mistaken for a new install.
-        for error in [regular.primaryError, regular.mirrorError, fallback.primaryError, fallback.mirrorError] {
-            if let error { throw error }
+        let regularHasData = regular.primary != nil || regular.mirror != nil || regular.backup != nil
+        let fallbackHasData = fallback.primary != nil || fallback.mirror != nil || fallback.backup != nil
+        let readErrors = [regular.primaryError, regular.mirrorError, regular.backupError,
+                          fallback.primaryError, fallback.mirrorError, fallback.backupError]
+            .compactMap { $0 }
+        let fallbackConfigured = fallbackStorage != nil || fallbackMirror != nil || fallbackBackup != nil
+        if let firstReadError = readErrors.first,
+           !(fallbackConfigured && isRecoverableFallbackReadError(firstReadError)) {
+            throw firstReadError
         }
-        let regularMissing = regular.primary == nil && regular.mirror == nil
-        let fallbackMissing = fallback.primary == nil && fallback.mirror == nil
-        guard fallbackMissing else { throw DeviceIdentityError.invalidIdentity }
-        if (!regularMissing || vendorID.flatMap(UUID.init(uuidString:)) == nil),
-           fallbackStorage != nil || fallbackMirror != nil {
-            return try persistFallback(primary: fallbackStorage, mirror: fallbackMirror, generate: generateFallback)
+        let canRecoverFromReadFailure = readErrors.first.map {
+            fallbackConfigured && isRecoverableFallbackReadError($0)
+        } ?? false
+        // If a fallback slot contains malformed bytes, it is unusable evidence
+        // rather than a reason to brick login. Publish a fresh fallback while
+        // leaving the regular identity slots untouched for diagnosis.
+        if (regularHasData || fallbackHasData || canRecoverFromReadFailure || vendorID.flatMap(UUID.init(uuidString:)) == nil),
+           fallbackConfigured {
+            return try persistFallback(primary: fallbackStorage, mirror: fallbackMirror,
+                                       backup: fallbackBackup, generate: generateFallback)
         }
-        guard regularMissing else { throw DeviceIdentityError.invalidIdentity }
+        // Keep the legacy API conservative when no dedicated fallback store
+        // was supplied. DeviceUtils always supplies one; injected callers
+        // without it must not overwrite corrupt identity evidence with IDFV.
+        if regularHasData { throw DeviceIdentityError.invalidIdentity }
         guard let vendorID, UUID(uuidString: vendorID) != nil else {
             throw DeviceIdentityError.identityMissing
         }
@@ -532,6 +631,16 @@ enum StableDeviceHWID {
         case .keychain(let status): return status == -25308 || status == -25291
         default: return false
         }
+    }
+
+    /// Missing Keychain entitlement is permanent for this signing profile,
+    /// while the app-private fallback stores can still provide a stable UUID.
+    /// Protected-data and unknown read failures remain retryable/diagnostic so
+    /// they cannot silently rotate an already-bound device identity.
+    private static func isRecoverableFallbackReadError(_ error: Error) -> Bool {
+        guard let identity = error as? DeviceIdentityError,
+              case .keychain(let status) = identity else { return false }
+        return status == -34018
     }
 
     static func failureMessage(_ error: Error, protectedDataAvailable: Bool) -> String {
@@ -569,7 +678,7 @@ struct DeviceUtils {
     private static func hwidMirrorURL(create: Bool, fallback: Bool = false) throws -> URL {
         let base = try FileManager.default.url(for: .applicationSupportDirectory,
             in: .userDomainMask, appropriateFor: nil, create: create)
-        let directory = base.appendingPathComponent("AstraDeviceIdentity", isDirectory: true)
+        let directory = base.appendingPathComponent("NovaXDeviceIdentity", isDirectory: true)
         if create {
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true,
                 attributes: [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication])
@@ -600,10 +709,25 @@ struct DeviceUtils {
         // The application HWID survives logout just like the original HWID.
     })
 
+    /// A second app-private copy survives a failed file write or a damaged
+    /// Application Support mirror. It contains only the public HWID UUID.
+    private static let hwidFallbackDefaults = DeviceIdentityStorage(read: { _ in
+        UserDefaults.standard.data(forKey: "novax.hwid.fallback.v1")
+    }, write: { _, data in
+        let defaults = UserDefaults.standard
+        defaults.set(data, forKey: "novax.hwid.fallback.v1")
+        guard defaults.data(forKey: "novax.hwid.fallback.v1") == data else {
+            throw DeviceIdentityError.invalidIdentity
+        }
+    }, remove: { _ in
+        UserDefaults.standard.removeObject(forKey: "novax.hwid.fallback.v1")
+    })
+
     static func resolveHWID() throws -> String {
         try StableDeviceHWID.resolve(storage: .keychain,
             vendorID: UIDevice.current.identifierForVendor?.uuidString, mirror: hwidMirror,
-            fallbackStorage: .keychain, fallbackMirror: hwidFallbackMirror)
+            fallbackStorage: .keychain, fallbackMirror: hwidFallbackMirror,
+            fallbackBackup: hwidFallbackDefaults)
     }
 
     static var deviceModel: String {

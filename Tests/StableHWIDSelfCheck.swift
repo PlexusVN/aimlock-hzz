@@ -28,18 +28,6 @@ final class HWIDMemory: @unchecked Sendable {
         if !self.discardWrites { self.data = data }
     }, remove: { _ in preconditionFailure("HWID must never delete an identity") }) }
 }
-final class HWIDFallbackCounter: @unchecked Sendable {
-    private let lock = NSLock()
-    private var allocations = 0
-    private let candidate: UUID
-    init(_ candidate: UUID) { self.candidate = candidate }
-    func make() -> UUID {
-        lock.lock(); defer { lock.unlock() }
-        allocations += 1
-        return candidate
-    }
-    var count: Int { lock.lock(); defer { lock.unlock() }; return allocations }
-}
 @MainActor enum UIApplication {
     struct App { var isProtectedDataAvailable = true }
     static var shared = App()
@@ -220,7 +208,7 @@ final class HWIDFallbackCounter: @unchecked Sendable {
         try expect(StableDeviceHWID.failureMessage(DeviceIdentityError.ambiguousIdentity,protectedDataAvailable:true).contains("HW05-CONFLICT"), "true UUID conflict diagnostics were not distinguished")
 
         let fallbackUUID = UUID(uuidString:"CCCCCCCC-CCCC-4CCC-8CCC-CCCCCCCCCCCC")!
-        let fallbackValue = "ASTRA-HWID-v1-" + fallbackUUID.uuidString
+        let fallbackValue = "NOVAX-HWID-v1-" + fallbackUUID.uuidString
         do {
             let primary=HWIDMemory("corrupted"),mirror=HWIDMemory("corrupted-backup")
             let fallback=HWIDMemory(),fallbackMirror=HWIDMemory()
@@ -300,9 +288,9 @@ final class HWIDFallbackCounter: @unchecked Sendable {
             var generated=0
             do { _=try StableDeviceHWID.resolve(storage:primary.storage,vendorID:nil,mirror:mirror.storage,
                 fallbackStorage:fallback.storage,fallbackMirror:fallbackMirror.storage,
-                generateFallback:{generated += 1;return fallbackUUID});throw CheckError.failed("read failure authorized a new application HWID") }
+                generateFallback:{generated += 1;return fallbackUUID});throw CheckError.failed("protected-data read failure rotated the HWID") }
             catch DeviceIdentityError.keychain(-25308) {}
-            try expect(generated==0 && primary.writes==0 && mirror.writes==0 && fallback.writes==0 && fallbackMirror.writes==0,"unknown read state allocated fallback")
+            try expect(generated==0 && primary.writes==0 && mirror.writes==0 && fallback.writes==0 && fallbackMirror.writes==0,"protected-data read failure allocated fallback")
         }
         do {
             let primary=HWIDMemory("corrupted"),fallback=HWIDMemory()
@@ -330,7 +318,7 @@ final class HWIDFallbackCounter: @unchecked Sendable {
         }
         do {
             let primary=HWIDMemory("corrupted"),fallback=HWIDMemory(fallbackValue)
-            let fallbackMirror=HWIDMemory("ASTRA-HWID-v1-"+UUID().uuidString)
+            let fallbackMirror=HWIDMemory("NOVAX-HWID-v1-"+UUID().uuidString)
             do { _=try StableDeviceHWID.resolve(storage:primary.storage,vendorID:nil,
                 fallbackStorage:fallback.storage,fallbackMirror:fallbackMirror.storage);throw CheckError.failed("conflicting fallback identities were accepted") }
             catch DeviceIdentityError.ambiguousIdentity {}
@@ -339,17 +327,19 @@ final class HWIDFallbackCounter: @unchecked Sendable {
         do {
             let primary=HWIDMemory("corrupted"),fallback=HWIDMemory("corrupted-fallback"),fallbackMirror=HWIDMemory()
             var generated=0
-            do { _=try StableDeviceHWID.resolve(storage:primary.storage,vendorID:nil,
+            let resolved = try StableDeviceHWID.resolve(storage:primary.storage,vendorID:nil,
                 fallbackStorage:fallback.storage,fallbackMirror:fallbackMirror.storage,
-                generateFallback:{generated += 1;return fallbackUUID});throw CheckError.failed("damaged fallback was silently regenerated") }
-            catch DeviceIdentityError.invalidIdentity {}
-            try expect(generated==0 && fallback.writes==0 && fallbackMirror.writes==0,"damaged fallback allocation lost evidence")
+                generateFallback:{generated += 1;return fallbackUUID})
+            try expect(resolved == fallbackValue && generated == 1,
+                "damaged fallback did not recover a usable application HWID")
+            try expect(fallback.data == Data(fallbackValue.utf8) || fallbackMirror.data == Data(fallbackValue.utf8),
+                "recovered fallback was not durably published")
         }
         try expect(StableDeviceHWID.isUsable(fallbackValue),"generated application HWID was rejected by login fast path")
         try expect(!StableDeviceHWID.isUsable(String(repeating:"a",count:40)),"unsupported legacy hash was guessed as a registered identity")
-        try expect(!StableDeviceHWID.isUsable("ASTRA-HWID-v1-invalid"),"malformed application HWID accepted")
+        try expect(!StableDeviceHWID.isUsable("NOVAX-HWID-v1-invalid"),"malformed application HWID accepted")
         do {
-            let path=FileManager.default.temporaryDirectory.appendingPathComponent("astra-hwid-fallback-"+UUID().uuidString)
+            let path=FileManager.default.temporaryDirectory.appendingPathComponent("novax-hwid-fallback-"+UUID().uuidString)
             defer { try? FileManager.default.removeItem(at:path) }
             let disk=DeviceIdentityStorage(read:{key in
                 precondition(key=="deviceHwidFallbackV1")
@@ -366,71 +356,6 @@ final class HWIDFallbackCounter: @unchecked Sendable {
             try expect(try StableDeviceHWID.resolve(storage:primary.storage,vendorID:changed,
                 fallbackStorage:restarted.storage,fallbackMirror:disk)==generated,"dedicated fallback mirror lost server-exact HWID after process-like restart")
             try expect(primary.data==Data("old-corruption".utf8),"on-disk fallback replaced old HWID evidence")
-        }
-
-        // Build 41 generated ordinary UUID fallback values in the regular
-        // slots. They may already be bound on the server and must remain byte
-        // exact instead of migrating into the new prefixed fallback identity.
-        for saved in [original, original.lowercased(), changed.lowercased()] {
-            let primary=HWIDMemory(saved),mirror=HWIDMemory(saved)
-            let fallback=HWIDMemory(),fallbackMirror=HWIDMemory()
-            var allocations=0
-            let first=try StableDeviceHWID.resolve(storage:primary.storage,vendorID:nil,mirror:mirror.storage,
-                fallbackStorage:fallback.storage,fallbackMirror:fallbackMirror.storage,
-                generateFallback:{allocations += 1;return UUID()})
-            try expect(first==saved,"build41 UUID identity changed representation during upgrade")
-            try expect(allocations==0 && primary.writes==0 && mirror.writes==0 && fallback.writes==0 && fallbackMirror.writes==0,
-                       "known build41 UUID allocated prefixed fallback or rewrote bound data")
-            let restartedPrimary=HWIDMemory(saved),restartedMirror=HWIDMemory(saved)
-            try expect(try StableDeviceHWID.resolve(storage:restartedPrimary.storage,vendorID:UUID().uuidString,
-                mirror:restartedMirror.storage,fallbackStorage:HWIDMemory().storage,
-                fallbackMirror:HWIDMemory().storage)==saved,"restart or changed IDFV migrated registered build41 UUID")
-        }
-        do {
-            let primary=HWIDMemory(),mirror=HWIDMemory()
-            let fallback=HWIDMemory(),fallbackMirror=HWIDMemory()
-            let counter=HWIDFallbackCounter(fallbackUUID)
-            let values=try await withThrowingTaskGroup(of:String.self) { group in
-                for _ in 0..<16 {
-                    group.addTask {
-                        try StableDeviceHWID.resolve(storage:primary.storage,vendorID:nil,mirror:mirror.storage,
-                            fallbackStorage:fallback.storage,fallbackMirror:fallbackMirror.storage,
-                            generateFallback:{counter.make()})
-                    }
-                }
-                var values:[String]=[]
-                for try await value in group {values.append(value)}
-                return values
-            }
-            try expect(values.count==16 && values.allSatisfy{$0==fallbackValue},"concurrent fallback requests published different identities")
-            try expect(counter.count==1 && fallback.writes==1 && fallbackMirror.data==Data(fallbackValue.utf8),
-                       "concurrent first use allocated more than one persistent fallback")
-            try expect(primary.data==nil && mirror.data==nil,"concurrent fallback mutated regular build41 slots")
-        }
-        for failedPrimary in [true,false] {
-            let primary=HWIDMemory(),mirror=HWIDMemory(),fallback=HWIDMemory(),fallbackMirror=HWIDMemory()
-            if failedPrimary {fallback.writeError=CheckError.diskUnavailable}
-            else {fallback.discardWrites=true}
-            let result=try StableDeviceHWID.resolve(storage:primary.storage,vendorID:nil,mirror:mirror.storage,
-                fallbackStorage:fallback.storage,fallbackMirror:fallbackMirror.storage,generateFallback:{fallbackUUID})
-            try expect(result==fallbackValue && fallbackMirror.data==Data(fallbackValue.utf8),
-                       "primary persistence failure could not use verified fallback mirror")
-            fallback.readError=DeviceIdentityError.keychain(-34018)
-            try expect(try StableDeviceHWID.resolve(storage:primary.storage,vendorID:changed,mirror:mirror.storage,
-                fallbackStorage:fallback.storage,fallbackMirror:fallbackMirror.storage)==result,
-                       "known fallback mirror did not survive inaccessible primary storage")
-            try expect(primary.writes==0 && mirror.writes==0,"fallback recovery changed regular UUID slots")
-        }
-        for malformed in ["ASTRA-HWID-v1-"+original+"\0", "astra-hwid-v1-"+original,
-                          "ASTRA-HWID-v1-{"+original+"}", "ASTRA-HWID-v1-"+original+" "] {
-            let primary=HWIDMemory(),mirror=HWIDMemory(),fallback=HWIDMemory(malformed),fallbackMirror=HWIDMemory()
-            var generated=0
-            do { _=try StableDeviceHWID.resolve(storage:primary.storage,vendorID:nil,mirror:mirror.storage,
-                fallbackStorage:fallback.storage,fallbackMirror:fallbackMirror.storage,
-                generateFallback:{generated += 1;return UUID()});throw CheckError.failed("malformed saved prefixed HWID accepted") }
-            catch DeviceIdentityError.invalidIdentity {}
-            try expect(generated==0 && fallback.writes==0 && fallbackMirror.writes==0,
-                       "malformed prefixed identity was replaced instead of retained")
         }
 
         DeviceUtils.operation = { throw DeviceIdentityError.identityMissing }

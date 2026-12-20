@@ -5,7 +5,7 @@ import shutil
 import subprocess
 import tempfile
 import unittest
-from check_airlift_pairing_finish import extract_function
+from source_extract import extract_function
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -13,7 +13,7 @@ ROOT = Path(__file__).resolve().parents[1]
 class IdentityEvidenceChecks(unittest.TestCase):
     def test_actual_identity_evidence(self):
         native = shutil.which('swiftc')
-        distro = os.environ.get('ASTRA_SWIFT_WSL_DISTRIBUTION')
+        distro = os.environ.get('NOVAX_SWIFT_WSL_DISTRIBUTION')
         if native:
             compiler, translate = [native], str
             execute = lambda path: [str(path)]
@@ -28,7 +28,7 @@ class IdentityEvidenceChecks(unittest.TestCase):
                 return '/mnt/' + value[0].lower() + value[2:]
             execute = lambda path: ['wsl', '-d', distro, '--', translate(path)]
         else:
-            self.skipTest('requires Swift; ASTRA_SWIFT_WSL_DISTRIBUTION enables Windows checks')
+            self.skipTest('requires Swift; NOVAX_SWIFT_WSL_DISTRIBUTION enables Windows checks')
         store = (ROOT / 'ThreeOneOSFive/helpers/ContainerStore.swift').read_text(encoding='utf-8')
         models = (ROOT / 'ThreeOneOSFive/helpers/PatchProjectModels.swift').read_text(encoding='utf-8')
         evidence = store.split('// BEGIN CONTAINER IDENTITY EVIDENCE', 1)[1].split('// END CONTAINER IDENTITY EVIDENCE', 1)[0]
@@ -48,16 +48,10 @@ class IdentityEvidenceChecks(unittest.TestCase):
         store = (ROOT / 'ThreeOneOSFive/helpers/ContainerStore.swift').read_text(encoding='utf-8')
         scan = extract_function(store, 'static func prepareIOS27Access(')
         self.assertNotIn('com.dts.', scan)
-        # Exact identifier path lookup is separate from legacy activation. It
-        # precedes anonymous enumeration, but a granted directory read still
-        # validates it; anonymous/cache candidates continue requiring identity.
+        self.assertIn('MCMContainerPathForWorseQuery(2, bundleID, false', scan)
+        self.assertIn('containerPathForBundleID(bundleID)', scan)
+        self.assertLess(scan.index('MCMContainerPathForWorseQuery('), scan.index('enumeratePaths('))
         self.assertNotIn('MCMActivateContainerPath(', scan)
-        self.assertLess(scan.index('MCMContainerPathForWorseQuery('), scan.index('while first <= maximum'))
-        self.assertLess(scan.index('containerPathForBundleID('), scan.index('while first <= maximum'))
-        self.assertIn('guard evidence.readable else { return }', scan)
-        self.assertIn('guard let observed = evidence.identifier else { return }', scan)
-        self.assertNotIn('MCMActivateContainer(', scan)
-        self.assertNotIn('bad_query(', scan)
         self.assertIn('readWorseQueryIdentity(clean)', scan)
         self.assertIn('evidence.readable', scan)
         self.assertIn('worseQueryResume', scan)

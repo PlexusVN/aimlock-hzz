@@ -3,7 +3,7 @@ import SwiftUI
 
 // MARK: - Guide Models
 
-struct GuideItem: Identifiable, Codable, Equatable, Sendable {
+struct GuideItem: Identifiable, Codable, Equatable {
     let id: Int
     let title: String
     let content: String
@@ -55,7 +55,7 @@ struct GuideItem: Identifiable, Codable, Equatable, Sendable {
     }
 }
 
-private struct GuidesResponse: Codable, Sendable {
+private struct GuidesResponse: Codable {
     let success: Bool
     let data: [GuideItem]
 }
@@ -75,7 +75,7 @@ final class GuideService: ObservableObject {
     @Published var isLoading: Bool = false
     @Published var likedGuideIDs: Set<Int> = []
 
-    private let baseURL = AppSecurityConfiguration.apiOrigin
+    private let baseURL = "https://zynox.click"
     private let likedStorageKey = "novax_liked_guide_ids_v1"
 
     init() {
@@ -117,10 +117,7 @@ final class GuideService: ObservableObject {
             guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
                 return
             }
-            let decoded = try await Task.detached(priority: .utility) {
-                try JSONDecoder().decode(GuidesResponse.self, from: data)
-            }.value
-            guard !Task.isCancelled else { return }
+            let decoded = try JSONDecoder().decode(GuidesResponse.self, from: data)
             if decoded.success {
                 self.guides = decoded.data
             }

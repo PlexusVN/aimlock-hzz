@@ -3,18 +3,33 @@
 //  ThreeOneOSFive
 //
 //  GỘP Splash + Login thành 1 màn hình duy nhất (liền mạch, không có 2 màn hình tách biệt).
-//  Shared logo transitions from the centered splash to the login header.
-//  Authentication and loading sequence retain the original behavior.
+//  Logo morph từ vị trí chính giữa màn hình (112x112) sang vị trí đầu màn hình đăng nhập (92x92)
+//  thông qua matchedGeometryEffect, hiển thị liên tục, sắc nét và cố định vĩnh viễn trên đỉnh form đăng nhập.
 //
 
 import SwiftUI
 import UIKit
 
+private struct LoginLogoFrameKey: PreferenceKey {
+    static var defaultValue: CGRect = .zero
+    static func reduce(value: inout CGRect, nextValue: () -> CGRect) {
+        let next = nextValue()
+        if next != .zero { value = next }
+    }
+}
+
+private struct SplashCenterKey: PreferenceKey {
+    static var defaultValue: CGPoint = .zero
+    static func reduce(value: inout CGPoint, nextValue: () -> CGPoint) {
+        let next = nextValue()
+        if next != .zero { value = next }
+    }
+}
+
 struct SplashLoginView: View {
     @ObservedObject var auth: AuthManager
     @EnvironmentObject var appState: AppState
     @EnvironmentObject var updateManager: UpdateManager
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     enum Phase: Equatable {
         case loading          // Splash: Logo 112 ở giữa + progress bar chạy mượt mà bên dưới
@@ -27,6 +42,8 @@ struct SplashLoginView: View {
     @State private var statusText: String = "Đang khởi tạo"
     @State private var pulseOpacity: Double = 0.35
     @State private var sheenOffset: CGFloat = -160
+    @State private var orbitRotationCW: Double = 0
+    @State private var orbitRotationCCW: Double = 360
 
     // Gradual entrance cho màn hình splash
     @State private var splashLogoOpacity: Double = 0.0
@@ -34,19 +51,18 @@ struct SplashLoginView: View {
     @State private var splashIdentityOpacity: Double = 0.0
     @State private var splashBottomOpacity: Double = 0.0
     @State private var splashLayerOpacity: Double = 1.0
-    @State private var splashDetailsOffset: CGFloat = 0
-    @State private var logoFrames: [SplashLogoSlot: CGRect] = [:]
-    @State private var flightSource: CGRect?
-    @State private var flightTarget: CGRect?
-    @State private var logoFlightProgress: CGFloat = 0
 
     // Reveal animation cho form đăng nhập
     @State private var formOpacity: Double = 0.0
     @State private var formOffset: CGFloat = 18
 
-    @State private var showKey: Bool = false
-    @State private var showQuickSettings: Bool = false
+    // Smooth GPU logo morph (98 -> 68) without ScrollView insertion lag
+    @State private var splashLogoCenter: CGPoint = .zero
+    @State private var loginLogoRect: CGRect = .zero
+    @State private var morphStarted: Bool = false
 
+    @State private var showKey: Bool = false
+    @State private var showCommunityAlert: Bool = false
     private static var hasCompletedInitialSplash = false
 
     init(auth: AuthManager) {
@@ -64,13 +80,10 @@ struct SplashLoginView: View {
         ZStack {
             GamingBackdrop()
 
-            // Measure the final logo slot before starting the flight. Keeping
-            // this layout mounted avoids inserting a differently sized image
-            // in the same transaction as the position animation.
+            // Always mounted so ScrollView layout never hitches during transition
             loginView
                 .opacity(phase == .loading ? 0 : 1)
                 .allowsHitTesting(phase == .ready)
-                .accessibilityHidden(phase != .ready)
                 .zIndex(1)
 
             if phase != .ready {
@@ -78,136 +91,182 @@ struct SplashLoginView: View {
                     .opacity(splashLayerOpacity)
                     .allowsHitTesting(false)
                     .zIndex(2)
+
+                // Single persistent GPU-scaled logo that smoothly shrinks 98 -> 68 while moving up
+                let activePos = morphStarted && loginLogoRect != .zero
+                    ? CGPoint(x: loginLogoRect.midX, y: loginLogoRect.midY)
+                    : splashLogoCenter
+                let activeScale = morphStarted ? (68.0 / 98.0) : splashLogoScale
+
+                if splashLogoCenter != .zero {
+                    appLogoView(size: 98, cornerRadius: 26)
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 26, style: .continuous)
+                                .fill(
+                                    LinearGradient(
+                                        colors: [
+                                            Color.white.opacity(0.0),
+                                            Color.white.opacity(0.50),
+                                            Color.white.opacity(0.0)
+                                        ],
+                                        startPoint: .topLeading,
+                                        endPoint: .bottomTrailing
+                                    )
+                                )
+                                .offset(x: sheenOffset)
+                                .clipShape(RoundedRectangle(cornerRadius: 26, style: .continuous))
+                                .allowsHitTesting(false)
+                        )
+                        .scaleEffect(activeScale)
+                        .opacity(splashLogoOpacity)
+                        .position(activePos)
+                        .allowsHitTesting(false)
+                        .zIndex(3)
+                }
             }
         }
-        .coordinateSpace(name: SplashLogoFramesKey.coordinateSpace)
-        .onPreferenceChange(SplashLogoFramesKey.self) { frames in
-            // The moving layer owns its transaction once the flight starts.
-            // New layout measurements must not replace/cancel that animation.
-            guard phase == .loading else { return }
-            let measured = frames.filter { _, rect in
-                rect.width > 0 && rect.height > 0 && rect.minX.isFinite && rect.minY.isFinite
-            }
-            guard measured != logoFrames else { return }
-            var transaction = Transaction(animation: nil)
-            transaction.disablesAnimations = true
-            withTransaction(transaction) { logoFrames = measured }
+        .coordinateSpace(name: "SPLASH_ROOT")
+        .onPreferenceChange(SplashCenterKey.self) { pt in
+            if pt != .zero { splashLogoCenter = pt }
+        }
+        .onPreferenceChange(LoginLogoFrameKey.self) { rect in
+            if rect != .zero { loginLogoRect = rect }
         }
         .overlay {
-            if phase != .ready,
-               let source = flightSource ?? logoFrames[.splash],
-               let target = flightTarget ?? logoFrames[.login] {
-                // One persistent image lives above both screens. Its layout
-                // stays 112 pt; one animatable clock drives position AND scale.
-                logoArtwork
-                    .frame(width: 112, height: 112)
-                    .overlay {
-                        if !reduceMotion {
-                            LinearGradient(
-                                colors: [.clear, .white.opacity(0.22), .clear],
-                                startPoint: .topLeading,
-                                endPoint: .bottomTrailing
-                            )
-                            .offset(x: sheenOffset)
-                        }
-                    }
-                    .modifier(SplashLogoFlightModifier(
-                        progress: logoFlightProgress,
-                        introScale: reduceMotion ? 1 : splashLogoScale,
-                        source: source,
-                        target: target
-                    ))
-                    .opacity(splashLogoOpacity)
-                    .allowsHitTesting(false)
-                    .accessibilityHidden(true)
+            if showCommunityAlert {
+                communityAlert
+                    .transition(.scale(scale: 0.96).combined(with: .opacity))
+                    .zIndex(100)
             }
         }
-        .sheet(isPresented: $showQuickSettings) {
-            SettingsView()
-                .environmentObject(appState)
-                .environmentObject(updateManager)
+        .onAppear {
+            startLoadingSequence()
         }
-        .task(id: logoFrames[.splash] != nil && logoFrames[.login] != nil) {
-            // Intro begins only after the persistent layer has both slots.
-            guard logoFrames[.splash] != nil, logoFrames[.login] != nil else { return }
-            await startLoadingSequence()
-        }
-        .animation(.easeInOut(duration: reduceMotion ? 0.08 : 0.22), value: authErrorMessage)
+        .animation(.easeInOut(duration: 0.22), value: authErrorMessage)
     }
 
     // MARK: - Splash View (giao diện loading khởi động)
 
     private var splashView: some View {
         VStack(spacing: 0) {
-            Spacer(minLength: 32)
+            Spacer()
 
-            VStack(spacing: 24) {
-                Color.clear
-                    .frame(width: 112, height: 112)
-                    .background(logoMeasurement(.splash))
+            VStack(spacing: 22) {
+                // Orbital Core Ignition Emblem (2 vòng quỹ đạo quay ngược chiều + Logo 98x98)
+                ZStack {
+                    Circle()
+                        .trim(from: 0.05, to: 0.85)
+                        .stroke(
+                            AngularGradient(
+                                colors: [AppTheme.gamingBlueBright, AppTheme.gamingBlue, AppTheme.gamingPink, Color.clear],
+                                center: .center
+                            ),
+                            style: StrokeStyle(lineWidth: 1.6, lineCap: .round)
+                        )
+                        .frame(width: 152, height: 152)
+                        .rotationEffect(.degrees(orbitRotationCW))
+                        .opacity(splashIdentityOpacity)
+
+                    Circle()
+                        .stroke(
+                            AppTheme.gamingViolet.opacity(0.55),
+                            style: StrokeStyle(lineWidth: 1, dash: [5, 5])
+                        )
+                        .frame(width: 128, height: 128)
+                        .rotationEffect(.degrees(orbitRotationCCW))
+                        .opacity(splashIdentityOpacity)
+
+                    Color.clear
+                        .frame(width: 98, height: 98)
+                        .background(
+                            GeometryReader { geo in
+                                let f = geo.frame(in: .named("SPLASH_ROOT"))
+                                Color.clear.preference(key: SplashCenterKey.self, value: CGPoint(x: f.midX, y: f.midY))
+                            }
+                        )
+                }
+                .onAppear {
+                    withAnimation(.linear(duration: 6.5).repeatForever(autoreverses: false)) {
+                        orbitRotationCW = 360
+                    }
+                    withAnimation(.linear(duration: 9.0).repeatForever(autoreverses: false)) {
+                        orbitRotationCCW = 0
+                    }
+                }
 
                 VStack(spacing: 10) {
-                    Text("AIMLOCK HZZ")
-                        .font(.system(size: 32, weight: .heavy))
-                        .foregroundStyle(AppTheme.gamingText)
-                        .tracking(1.2)
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.7)
-                    Text("POWERED BY AIMLOCK HZZ")
-                        .font(.system(size: 10, weight: .medium))
-                        .foregroundStyle(AppTheme.gamingTextSecondary)
-                        .tracking(1.8)
+                    Text("Aimlock Hzz")
+                        .font(.system(size: 38, weight: .heavy, design: .rounded))
+                        .foregroundStyle(
+                            LinearGradient(
+                                colors: [
+                                    Color(hex: 0xF5F5F4),
+                                    Color(hex: 0xD8D9DC),
+                                    Color(hex: 0xB6B8BC)
+                                ],
+                                startPoint: .leading,
+                                endPoint: .trailing
+                            )
+                        )
+                        .kerning(-0.5)
+                        .shadow(color: AppTheme.gamingBlue.opacity(0.35), radius: 12, x: 0, y: 0)
+
+                    HStack(spacing: 6) {
+                        Circle()
+                            .fill(AppTheme.gamingBlueBright)
+                            .frame(width: 6, height: 6)
+                        Text("KHAI PHÁ HỆ THỐNG")
+                            .font(.system(size: 10, weight: .bold))
+                            .foregroundStyle(Color(hex: 0xD8D9DC))
+                            .tracking(2.0)
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 5)
+                    .background(Color(hex: 0x222426).opacity(0.82))
+                    .overlay(Capsule().stroke(AppTheme.gamingBlueBright.opacity(0.32), lineWidth: 1))
+                    .clipShape(Capsule())
                 }
                 .opacity(splashIdentityOpacity)
-                .offset(y: splashDetailsOffset)
             }
 
-            VStack(spacing: 13) {
-                HStack(spacing: 12) {
-                    Text(statusText)
-                        .font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(AppTheme.gamingTextSecondary)
-                        .lineLimit(2)
-                    Spacer(minLength: 8)
-                    Text("\(Int(loadProgress * 100))%")
-                        .font(.system(size: 12, weight: .semibold, design: .monospaced))
-                        .monospacedDigit()
-                        .foregroundStyle(AppTheme.gamingText)
-                }
+            Spacer()
+
+            // Glass Boot Capsule
+            VStack(spacing: 10) {
                 GeometryReader { geo in
                     ZStack(alignment: .leading) {
-                        Capsule().fill(AppTheme.gamingBorder)
+                        Capsule()
+                            .fill(Color.white.opacity(0.12))
+                            .frame(height: 4)
+
                         Capsule()
                             .fill(AppTheme.gamingAccentGradient)
-                            .frame(width: max(0, min(geo.size.width * loadProgress, geo.size.width)))
+                            .frame(width: max(0, min(geo.size.width * loadProgress, geo.size.width)), height: 4)
+                            .shadow(color: AppTheme.gamingBlueBright.opacity(0.65), radius: 6)
                     }
                 }
                 .frame(height: 4)
-                HStack(spacing: 6) {
+
+                HStack(spacing: 8) {
                     Circle()
-                        .fill(AppTheme.gamingText)
-                        .frame(width: 4, height: 4)
-                        .opacity(reduceMotion ? 1 : pulseOpacity)
-                    Text("Đang chuẩn bị giao diện")
-                        .font(.system(size: 10, weight: .medium))
-                        .foregroundStyle(AppTheme.gamingTextSecondary)
+                        .fill(AppTheme.gamingBlueBright)
+                        .frame(width: 6, height: 6)
+                        .opacity(pulseOpacity)
+
+                    Text(statusText)
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(Color(hex: 0xC7C9CC))
+                        .frame(height: 18)
                 }
             }
-            .padding(16)
-            .frame(maxWidth: 350)
-            .background(AppTheme.gamingSurface.opacity(0.65))
-            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .stroke(AppTheme.gamingBorder, lineWidth: 1)
-            )
-            .padding(.horizontal, 24)
-            .padding(.top, 28)
+            .padding(.horizontal, 16)
+            .padding(.vertical, 12)
+            .frame(width: 264)
+            .background(Color(hex: 0x222426).opacity(0.76))
+            .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous).stroke(AppTheme.gamingBlueBright.opacity(0.24), lineWidth: 1))
+            .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+            .padding(.bottom, 54)
             .opacity(splashBottomOpacity)
-            .offset(y: splashDetailsOffset)
-            .accessibilityElement(children: .combine)
-
-            Spacer(minLength: 32)
         }
     }
 
@@ -216,46 +275,23 @@ struct SplashLoginView: View {
     private var loginView: some View {
         ScrollView {
             VStack(spacing: 0) {
-                // Quick settings remains available before authentication.
-                HStack {
-                    Button {
-                        Haptics.light()
-                        showQuickSettings = true
-                    } label: {
-                        Image(systemName: "slider.horizontal.3")
-                            .font(.system(size: 15, weight: .semibold))
-                            .foregroundStyle(AppTheme.gamingBlueBright)
-                            .frame(width: 40, height: 40)
-                            .background(Color(hex: 0x222426))
-                            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                    .stroke(Color(hex: 0x3A3D41), lineWidth: 1)
-                            )
-                            .shadow(color: Color.black.opacity(0.45), radius: 10, x: 0, y: 4)
-                                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("Cài đặt nhanh")
-
-                    Spacer()
-                }
-                .padding(.horizontal, 20)
-                .padding(.top, 10)
-                .opacity(formOpacity)
-
-                // Shared logo remains visible at the top of the login form.
-                appLogoView(size: 92, cornerRadius: 12)
+                // Logo 68x68 cố định hiển thị trên đỉnh form đăng nhập
+                appLogoView(size: 68, cornerRadius: 20)
                     .opacity(phase == .ready ? 1 : 0)
-                    .background(logoMeasurement(.login))
-                    .padding(.top, 6)
-                    .padding(.bottom, 16)
+                    .background(
+                        GeometryReader { geo in
+                            Color.clear.preference(key: LoginLogoFrameKey.self, value: geo.frame(in: .named("SPLASH_ROOT")))
+                        }
+                    )
+                    .padding(.top, 18)
+                    .padding(.bottom, 10)
 
                 brandTitle
                     .opacity(formOpacity)
-                    .offset(y: reduceMotion ? 0 : formOffset * 0.5)
+                    .offset(y: formOffset * 0.5)
                     .animation(loginRevealAnimation(delay: 0), value: formOpacity)
 
-                // Silver divider separates identity from the activation form.
+                // Divider hairline 54x1 gradient chuẩn Preview (styles.css: background linear-gradient)
                 LinearGradient(
                     colors: [
                         Color.clear,
@@ -275,7 +311,7 @@ struct SplashLoginView: View {
                 activationCard
                     .padding(.horizontal, 20)
                     .opacity(formOpacity)
-                    .offset(y: reduceMotion ? 0 : formOffset)
+                    .offset(y: formOffset)
                     .animation(loginRevealAnimation(delay: 0.13), value: formOpacity)
 
                 activateButton
@@ -283,15 +319,22 @@ struct SplashLoginView: View {
                     .padding(.top, 18)
                     .padding(.bottom, 24)
                     .opacity(formOpacity)
-                    .offset(y: reduceMotion ? 0 : formOffset)
+                    .offset(y: formOffset)
                     .animation(loginRevealAnimation(delay: 0.195), value: formOpacity)
 
                 deviceCard
                     .padding(.horizontal, 20)
-                    .padding(.bottom, 36)
                     .opacity(formOpacity)
-                    .offset(y: reduceMotion ? 0 : formOffset)
+                    .offset(y: formOffset)
                     .animation(loginRevealAnimation(delay: 0.26), value: formOpacity)
+
+                developerCard
+                    .padding(.horizontal, 20)
+                    .padding(.top, 16)
+                    .padding(.bottom, 56)
+                    .opacity(formOpacity)
+                    .offset(y: formOffset)
+                    .animation(loginRevealAnimation(delay: 0.325), value: formOpacity)
             }
         }
         .adaptiveScrollBounceBehavior()
@@ -299,7 +342,8 @@ struct SplashLoginView: View {
 
     // MARK: - Reusable App Logo View (Avatar hiển thị sắc nét)
 
-    private var logoArtwork: some View {
+    @ViewBuilder
+    private func appLogoView(size: CGFloat, cornerRadius: CGFloat) -> some View {
         ZStack {
             Color(hex: 0x222426)
 
@@ -310,17 +354,13 @@ struct SplashLoginView: View {
                 Image(uiImage: icon)
                     .resizable()
                     .scaledToFill()
+                    .frame(width: size, height: size)
             } else {
                 Image(systemName: "bolt.fill")
-                    .font(.system(size: 42, weight: .bold))
+                    .font(.system(size: size * 0.45, weight: .bold))
                     .foregroundStyle(AppTheme.gamingBlueBright)
             }
         }
-        .clipped()
-    }
-
-    private func appLogoView(size: CGFloat, cornerRadius: CGFloat) -> some View {
-        logoArtwork
         .frame(width: size, height: size)
         .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
         .overlay(
@@ -328,30 +368,34 @@ struct SplashLoginView: View {
                 .stroke(AppTheme.gamingBlueBright.opacity(0.40), lineWidth: 1)
         )
         .shadow(color: Color.black.opacity(0.55), radius: 15, x: 0, y: 10)
+        .shadow(color: AppTheme.gamingBlue.opacity(0.25), radius: 10, x: 0, y: 0)
+        .shadow(color: AppTheme.gamingPink.opacity(0.12), radius: 15, x: 0, y: 0)
     }
 
-    private func logoMeasurement(_ slot: SplashLogoSlot) -> some View {
-        GeometryReader { geometry in
-            Color.clear.preference(key: SplashLogoFramesKey.self, value: [
-                slot: geometry.frame(in: .named(SplashLogoFramesKey.coordinateSpace))
-            ])
-        }
-    }
-
-    // MARK: - Brand title
+    // MARK: - Brand title (Gradient chuẩn Preview)
 
     private var brandTitle: some View {
         VStack(spacing: 9) {
-            Text("AIMLOCK HZZ")
-                .font(.system(size: 32, weight: .heavy))
-                .foregroundStyle(AppTheme.gamingText)
-                .tracking(1.2)
-                .lineLimit(1)
-                .minimumScaleFactor(0.7)
-            Text("LICENSE ACCESS · iOS")
-                .font(.system(size: 10, weight: .medium))
-                .foregroundStyle(AppTheme.gamingTextSecondary)
-                .tracking(1.8)
+            Text("Aimlock Hzz")
+                .font(.system(size: 40, weight: .bold, design: .rounded))
+                .foregroundStyle(
+                    LinearGradient(
+                        colors: [
+                            Color(hex: 0xF5F5F4),
+                            Color(hex: 0xD8D9DC),
+                            Color(hex: 0xB6B8BC)
+                        ],
+                        startPoint: .leading,
+                        endPoint: .trailing
+                    )
+                )
+                .kerning(-1.5)
+                .shadow(color: AppTheme.gamingBlue.opacity(0.35), radius: 9, x: 0, y: 0)
+
+            Text("KHAI PHÁ HỆ THỐNG")
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(Color(hex: 0xB6B8BC))
+                .tracking(2.2)
         }
     }
 
@@ -406,41 +450,41 @@ struct SplashLoginView: View {
                 .tracking(0.7)
                 .padding(.bottom, 9)
 
-            HStack(spacing: 11) {
-                Image(systemName: "key.fill")
-                    .font(.system(size: 18, weight: .medium))
-                    .foregroundStyle(AppTheme.gamingBlue)
-                    .frame(width: 22)
+            HStack(spacing: 10) {
+                Image(systemName: "key.horizontal")
+                    .font(.system(size: 16, weight: .medium))
+                    .foregroundStyle(AppTheme.gamingBlueBright)
+                    .frame(width: 20)
 
                 Group {
                     if showKey {
-                        TextField("", text: $auth.licenseKey, prompt: Text("Nhập license key").foregroundColor(Color(hex: 0x8B8E93)))
+                        TextField("", text: $auth.licenseKey, prompt: Text("Dán hoặc nhập mã kích hoạt...").foregroundColor(Color(hex: 0x8B8E93)))
                     } else {
-                        SecureField("", text: $auth.licenseKey, prompt: Text("Nhập license key").foregroundColor(Color(hex: 0x8B8E93)))
+                        SecureField("", text: $auth.licenseKey, prompt: Text("Dán hoặc nhập mã kích hoạt...").foregroundColor(Color(hex: 0x8B8E93)))
                     }
                 }
                 .textInputAutocapitalization(.never)
                 .disableAutocorrection(true)
-                .font(.system(size: 16, design: .monospaced))
+                .font(.system(size: 14.5, design: .monospaced))
                 .foregroundStyle(Color(hex: 0xF5F5F4))
 
                 Button {
                     Haptics.light()
                     showKey.toggle()
                 } label: {
-                    Image(systemName: showKey ? "eye.slash.fill" : "eye.fill")
-                        .font(.system(size: 18, weight: .medium))
-                        .foregroundStyle(AppTheme.gamingBlue)
-                        .frame(width: 40, height: 40)
+                    Image(systemName: showKey ? "eye.slash" : "eye")
+                        .font(.system(size: 16, weight: .medium))
+                        .foregroundStyle(Color(hex: 0xB6B8BC))
+                        .frame(width: 38, height: 38)
                 }
                 .buttonStyle(.plain)
             }
-            .padding(.horizontal, 15)
-            .frame(height: 58)
+            .padding(.horizontal, 12)
+            .frame(height: 46)
             .background(Color(hex: 0x1B1D1F))
-            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
             .overlay(
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
                     .stroke(activationInputBorderColor, lineWidth: 1)
             )
 
@@ -505,14 +549,25 @@ struct SplashLoginView: View {
             .padding(.top, 14)
         }
         .padding(20)
-        .background(AppTheme.gamingSurface)
-        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .background(
+            LinearGradient(
+                colors: [
+                    Color(hex: 0x222426).opacity(0.95),
+                    AppTheme.gamingViolet.opacity(0.08),
+                    AppTheme.gamingPink.opacity(0.05)
+                ],
+                startPoint: .topLeading,
+                endPoint: .bottomTrailing
+            )
+        )
+        .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
         .overlay(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
+            RoundedRectangle(cornerRadius: 22, style: .continuous)
                 .stroke(AppTheme.gamingBlueBright.opacity(0.25), lineWidth: 1)
         )
         .shadow(color: Color.black.opacity(0.45), radius: 18, x: 0, y: 12)
-
+        .shadow(color: AppTheme.gamingBlue.opacity(0.12), radius: 12, x: 0, y: 0)
+        .shadow(color: AppTheme.gamingPink.opacity(0.06), radius: 15, x: 0, y: 0)
     }
 
     private var authErrorMessage: String? {
@@ -538,7 +593,7 @@ struct SplashLoginView: View {
         case .error:
             return ("ERROR", Color(hex: 0xE3A4A4), Color(hex: 0xE3A4A4), Color(hex: 0x3A3D41))
         case .idle:
-            return ("OFF", AppTheme.gamingTextSecondary, AppTheme.gamingTextSecondary, AppTheme.gamingBorder)
+            return ("OFF", Color(hex: 0xE3A4A4), Color(hex: 0xE3A4A4), Color(hex: 0x3A3D41))
         }
     }
 
@@ -635,7 +690,7 @@ struct SplashLoginView: View {
             HStack(spacing: 9) {
                 if case .loading(let text) = auth.authState {
                     ProgressView()
-                        .tint(AppTheme.gamingBackground)
+                        .tint(isLicenseEmpty ? Color(hex: 0x8B8E93) : Color(hex: 0x171819))
                         .scaleEffect(0.85)
                     Text(text)
                         .font(.system(size: 15, weight: .semibold))
@@ -655,35 +710,29 @@ struct SplashLoginView: View {
             }
             .frame(maxWidth: .infinity)
             .frame(height: 56)
-            .foregroundStyle(isLicenseEmpty ? AppTheme.gamingTextSecondary : AppTheme.gamingBackground)
+            .foregroundStyle(isLicenseEmpty ? Color(hex: 0x8B8E93) : Color(hex: 0x171819))
             .background(
                 Group {
                     if isLicenseEmpty {
-                        Color(hex: 0x3A3D41)
+                        Color(hex: 0x2C2F33)
                     } else {
-                        LinearGradient(
-                            colors: [
-                                AppTheme.gamingBlue,
-                                AppTheme.gamingViolet,
-                                AppTheme.gamingViolet,
-                                AppTheme.gamingPink
-                            ],
-                            startPoint: .topLeading,
-                            endPoint: .bottomTrailing
-                        )
+                        AppTheme.gamingAccentGradient
                     }
                 }
             )
-            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .clipShape(RoundedRectangle(cornerRadius: 15, style: .continuous))
             .overlay(
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                RoundedRectangle(cornerRadius: 15, style: .continuous)
                     .stroke(isLicenseEmpty ? Color(hex: 0x3A3D41) : Color.white.opacity(0.20), lineWidth: 1)
             )
             .shadow(
-                color: isLicenseEmpty ? Color.clear : Color.black.opacity(0.20),
+                color: isLicenseEmpty ? Color.clear : AppTheme.gamingBlue.opacity(0.38),
                 radius: 12, x: 0, y: 6
             )
-
+            .shadow(
+                color: isLicenseEmpty ? Color.clear : AppTheme.gamingPink.opacity(0.18),
+                radius: 10, x: 0, y: 0
+            )
         }
         .buttonStyle(GamingPressButtonStyle(scale: 0.985))
         .disabled(isLicenseEmpty || auth.authState == .verified)
@@ -712,10 +761,20 @@ struct SplashLoginView: View {
                       valueColor: appState.isSupported ? Color(hex: 0xA7C7B1) : Color(hex: 0xE3A4A4))
         }
         .padding(19)
-        .background(AppTheme.gamingSurface)
-        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .background(
+            LinearGradient(
+                colors: [
+                    Color(hex: 0x222426).opacity(0.95),
+                    AppTheme.gamingViolet.opacity(0.08),
+                    AppTheme.gamingPink.opacity(0.05)
+                ],
+                startPoint: .topLeading,
+                endPoint: .bottomTrailing
+            )
+        )
+        .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
         .overlay(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
+            RoundedRectangle(cornerRadius: 20, style: .continuous)
                 .stroke(AppTheme.gamingBlueBright.opacity(0.25), lineWidth: 1)
         )
         .shadow(color: Color.black.opacity(0.45), radius: 18, x: 0, y: 10)
@@ -728,172 +787,273 @@ struct SplashLoginView: View {
                 .foregroundStyle(Color(hex: 0xD8D9DC))
             Spacer()
             Text(value)
-                .font(.system(size: isMonoValue ? 12 : 14, weight: .semibold, design: isMonoValue ? .monospaced : .default))
+                .font(.system(size: isMonoValue ? 12 : 14, weight: .semibold, design: isMonoValue ? .monospaced : .rounded))
                 .foregroundStyle(valueColor)
         }
         .padding(.vertical, 4)
     }
 
+    private var developerCard: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 13) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .stroke(AppTheme.gamingBlueBright.opacity(0.45), lineWidth: 1)
+                        .background(
+                            LinearGradient(
+                                colors: [
+                                    AppTheme.gamingBlue.opacity(0.18),
+                                    AppTheme.gamingViolet.opacity(0.12)
+                                ],
+                                startPoint: .topLeading,
+                                endPoint: .bottomTrailing
+                            )
+                        )
+                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        .shadow(color: AppTheme.gamingBlue.opacity(0.20), radius: 6, x: 0, y: 0)
+                        .frame(width: 42, height: 42)
+
+                    Image(systemName: "person.fill")
+                        .font(.system(size: 18, weight: .medium))
+                        .foregroundStyle(AppTheme.gamingBlueBright)
+                }
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("NHÀ PHÁT TRIỂN")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(AppTheme.gamingBlueBright)
+                    Text("Liên hệ hỗ trợ trực tiếp")
+                        .font(.system(size: 11))
+                        .foregroundStyle(Color(hex: 0xB6B8BC))
+                }
+                Spacer()
+            }
+
+            Rectangle()
+                .fill(Color(hex: 0x3A3D41).opacity(0.80))
+                .frame(height: 1)
+                .padding(.vertical, 16)
+
+            DeveloperContactsList()
+
+            Button {
+                Haptics.light()
+                withAnimation(.spring(response: 0.3, dampingFraction: 0.7)) {
+                    showCommunityAlert = true
+                }
+            } label: {
+                Label("Cộng đồng", systemImage: "person.3.fill")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(Color(hex: 0xF5F5F4))
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 44)
+                    .background(Color(hex: 0x1B1D1F))
+                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .stroke(Color(hex: 0x3A3D41), lineWidth: 1)
+                    )
+            }
+            .buttonStyle(GamingPressButtonStyle(scale: 0.985))
+            .padding(.top, 16)
+        }
+        .padding(19)
+        .background(
+            LinearGradient(
+                colors: [
+                    Color(hex: 0x222426).opacity(0.95),
+                    AppTheme.gamingViolet.opacity(0.08),
+                    AppTheme.gamingPink.opacity(0.05)
+                ],
+                startPoint: .topLeading,
+                endPoint: .bottomTrailing
+            )
+        )
+        .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 20, style: .continuous)
+                .stroke(AppTheme.gamingBlueBright.opacity(0.25), lineWidth: 1)
+        )
+        .shadow(color: Color.black.opacity(0.45), radius: 18, x: 0, y: 10)
+    }
+
+    // MARK: - Community alert
+
+    private var communityAlert: some View {
+        ZStack {
+            Color.black.opacity(0.65)
+                .ignoresSafeArea()
+                .onTapGesture {
+                    withAnimation(.spring(response: 0.3, dampingFraction: 0.7)) {
+                        showCommunityAlert = false
+                    }
+                }
+
+            VStack(spacing: 0) {
+                VStack(spacing: 8) {
+                    Image(systemName: "person.3.fill")
+                        .font(.system(size: 28))
+                        .foregroundStyle(AppTheme.gamingBlueBright)
+                        .padding(.top, 8)
+                    Text("Tham gia cộng đồng")
+                        .font(.system(size: 18, weight: .bold))
+                        .foregroundStyle(Color(hex: 0xF5F5F4))
+                    Text("Vui lòng chọn kênh Telegram để nhận key và hỗ trợ.")
+                        .font(.system(size: 13))
+                        .foregroundStyle(Color(hex: 0xB6B8BC))
+                        .multilineTextAlignment(.center)
+                        .padding(.horizontal, 24)
+                }
+                .padding(.vertical, 20)
+
+                Rectangle().fill(Color(hex: 0x3A3D41)).frame(height: 1)
+
+                VStack(spacing: 12) {
+                    communityButton(title: "KEY VN STORE HAX", username: "keyvnstorehax")
+                }
+                .padding(16)
+
+                Rectangle().fill(Color(hex: 0x3A3D41)).frame(height: 1)
+
+                Button {
+                    Haptics.light()
+                    withAnimation(.spring(response: 0.3, dampingFraction: 0.7)) {
+                        showCommunityAlert = false
+                    }
+                } label: {
+                    Text("Đóng")
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(Color(hex: 0xC7C9CC))
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 16)
+                }
+            }
+            .background(Color(hex: 0x222426))
+            .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 24, style: .continuous)
+                    .stroke(Color(hex: 0x3A3D41), lineWidth: 1)
+            )
+            .shadow(color: Color.black.opacity(0.55), radius: 35, x: 0, y: 15)
+            .padding(.horizontal, 28)
+        }
+    }
+
+    private func communityButton(title: String, username: String) -> some View {
+        Button {
+            Haptics.light()
+            NovaXDeveloperDirectory.openTelegram(username)
+            withAnimation(.spring(response: 0.3, dampingFraction: 0.7)) {
+                showCommunityAlert = false
+            }
+        } label: {
+            HStack(spacing: 8) {
+                Image(systemName: "paperplane.fill")
+                Text(title)
+            }
+            .font(.system(size: 15, weight: .bold))
+            .foregroundStyle(Color(hex: 0xF5F5F4))
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 14)
+            .background(Color(hex: 0x1B1D1F))
+            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .stroke(Color(hex: 0x3A3D41), lineWidth: 1)
+            )
+        }
+        .buttonStyle(GamingPressButtonStyle(scale: 0.985))
+    }
+
     // MARK: - Loading sequence (Hiệu ứng load từ từ + thanh tiến trình mượt mà)
 
     private func loginRevealAnimation(delay: Double) -> Animation {
-        if reduceMotion { return .easeOut(duration: 0.08) }
-        return .timingCurve(0.22, 0.75, 0.30, 1.0, duration: 0.50)
+        .timingCurve(0.22, 0.75, 0.30, 1.0, duration: 0.50)
             .delay(delay)
     }
 
-    @MainActor
-    private func startLoadingSequence() async {
+    private func startLoadingSequence() {
         guard phase == .loading else { return }
 
-        // SwiftUI interpolates at the display refresh rate; no per-frame timers.
-        if !reduceMotion {
-            withAnimation(.easeInOut(duration: 0.8).repeatForever(autoreverses: true)) {
-                pulseOpacity = 1.0
-            }
+        // Chấm tròn nhấp nháy êm ái
+        withAnimation(.easeInOut(duration: 0.8).repeatForever(autoreverses: true)) {
+            pulseOpacity = 1.0
         }
 
         // 1. Hiệu ứng load từ từ: Logo fade in từ từ 0 -> 1 và scale từ 0.90 -> 1.0 trong 0.7s
-        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.7)) {
+        withAnimation(.easeOut(duration: 0.7)) {
             splashLogoOpacity = 1.0
             splashLogoScale = 1.0
         }
 
         // Vệt sáng đơn sắc lướt qua mặt logo
-        withAnimation(reduceMotion ? nil : .easeInOut(duration: 1.15).delay(0.2)) {
+        withAnimation(.easeInOut(duration: 1.15).delay(0.2)) {
             sheenOffset = 160
         }
 
         // Tên thương hiệu fade in nhẹ sau 0.2s
-        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.55).delay(0.2)) {
+        withAnimation(.easeOut(duration: 0.55).delay(0.2)) {
             splashIdentityOpacity = 1.0
         }
 
         // Thanh tiến trình và status fade in sau 0.3s
-        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.45).delay(0.3)) {
+        withAnimation(.easeOut(duration: 0.45).delay(0.3)) {
             splashBottomOpacity = 1.0
         }
 
         // 2. Thanh tiến trình chạy từ từ, mượt mà qua các chặng
-        do {
+        Task { @MainActor in
             // Chặng 1: 0% -> 45% (Đang khởi tạo)
-            try await Task.sleep(nanoseconds: 100_000_000)
-            withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.45)) {
+            try? await Task.sleep(nanoseconds: 100_000_000)
+            withAnimation(.easeInOut(duration: 0.45)) {
                 loadProgress = 0.45
                 statusText = "Đang khởi tạo"
             }
 
             // Chặng 2: 45% -> 80% (Đang chuẩn bị không gian làm việc)
-            try await Task.sleep(nanoseconds: 480_000_000)
-            withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.48)) {
+            try? await Task.sleep(nanoseconds: 480_000_000)
+            withAnimation(.easeInOut(duration: 0.48)) {
                 loadProgress = 0.80
                 statusText = "Đang chuẩn bị không gian làm việc"
             }
 
             // Chặng 3: 80% -> 100% (Sẵn sàng)
-            try await Task.sleep(nanoseconds: 500_000_000)
-            withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.35)) {
+            try? await Task.sleep(nanoseconds: 500_000_000)
+            withAnimation(.easeInOut(duration: 0.35)) {
                 loadProgress = 1.0
                 statusText = "Sẵn sàng"
             }
 
             // Đợi thanh chạm 100% trọn vẹn
-            try await Task.sleep(nanoseconds: 380_000_000)
+            try? await Task.sleep(nanoseconds: 380_000_000)
 
             // Đánh dấu đã qua màn hình splash lần đầu
             Self.hasCompletedInitialSplash = true
 
-            // Freeze measured endpoints so keyboard/size changes cannot split
-            // the flight into a layout move followed by a separate resize.
-            flightSource = logoFrames[.splash]
-            flightTarget = logoFrames[.login]
-            var handoff = Transaction(animation: nil)
-            handoff.disablesAnimations = true
-            withTransaction(handoff) { phase = .transitioning }
-
-            // Match the preview timeline: details fade at t=0, logo flight
-            // at +0.08 for 0.74 s, background fade at +0.18 for 0.50 s.
-            withAnimation(reduceMotion ? nil : .easeOut(duration: 0.22)) {
+            // Fade out nhẹ chi tiết phụ của splash (thanh progress & text)
+            withAnimation(.easeOut(duration: 0.22)) {
                 splashBottomOpacity = 0.0
                 splashIdentityOpacity = 0.0
-                splashDetailsOffset = reduceMotion ? 0 : -6
-                if reduceMotion { splashLogoOpacity = 0 }
             }
 
-            withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.50).delay(0.18)) {
+            try? await Task.sleep(nanoseconds: 100_000_000)
+
+            // Khớp nhịp HTML: logo vừa đẩy lên vừa thu nhỏ mượt (98 -> 68) trong 0.72s, nền splash mờ dần.
+            withAnimation(.timingCurve(0.22, 0.75, 0.30, 1.0, duration: 0.72)) {
+                phase = .transitioning
+                morphStarted = true
+            }
+            withAnimation(.easeInOut(duration: 0.50).delay(0.10)) {
                 splashLayerOpacity = 0.0
             }
 
-            // Let the phase/layout transaction commit before animating the
-            // already mounted layer. This is also the preview's 80 ms lead-in.
-            try await Task.sleep(nanoseconds: 80_000_000)
-            if !reduceMotion, flightSource != nil, flightTarget != nil {
-                withAnimation(.linear(duration: 0.74)) {
-                    logoFlightProgress = 1
-                }
-                try await Task.sleep(nanoseconds: 740_000_000)
-            }
-            try Task.checkCancellation()
-            // Both copies now occupy the same 92 pt target. Swap visibility
-            // without a new resize animation; the inline logo then scrolls.
-            withTransaction(handoff) { phase = .ready }
+            try? await Task.sleep(nanoseconds: 720_000_000)
+            phase = .ready
 
             // Mỗi khối dùng delay riêng để tạo hiệu ứng stagger giống bản HTML.
             formOpacity = 1.0
             formOffset = 0.0
-        } catch {
-            // The view's task is canceled when authentication navigates away.
-            // Do not keep mutating a disappearing splash or reveal its form.
         }
-    }
-}
-
-private enum SplashLogoSlot: Hashable {
-    case splash, login
-}
-
-private struct SplashLogoFramesKey: PreferenceKey {
-    static let coordinateSpace = "AimlockSplashLogoSpace"
-    static let defaultValue: [SplashLogoSlot: CGRect] = [:]
-
-    static func reduce(value: inout [SplashLogoSlot: CGRect], nextValue: () -> [SplashLogoSlot: CGRect]) {
-        value.merge(nextValue(), uniquingKeysWith: { _, next in next })
-    }
-}
-
-private struct SplashLogoFlightModifier: AnimatableModifier {
-    var progress: CGFloat
-    var introScale: CGFloat
-    let source: CGRect
-    let target: CGRect
-
-    var animatableData: AnimatablePair<CGFloat, CGFloat> {
-        get { AnimatablePair(progress, introScale) }
-        set { progress = newValue.first; introScale = newValue.second }
-    }
-
-    func body(content: Content) -> some View {
-        // GSAP power3.inOut is quartic. Evaluate it once on SwiftUI's native
-        // linear clock and reuse the result for every geometric component.
-        let clock = min(max(progress, 0), 1)
-        let eased = clock < 0.5
-            ? 8 * clock * clock * clock * clock
-            : 1 - pow(-2 * clock + 2, 4) / 2
-        let width = source.width + (target.width - source.width) * eased
-        let scale = max(width / 112, 0.001)
-        let corner = (16 + (12 - 16) * eased) / scale
-        let center = CGPoint(
-            x: source.midX + (target.midX - source.midX) * eased,
-            y: source.midY + (target.midY - source.midY) * eased
-        )
-
-        content
-            .clipShape(RoundedRectangle(cornerRadius: corner, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: corner, style: .continuous)
-                .stroke(AppTheme.gamingBlueBright.opacity(0.40), lineWidth: 1 / scale))
-            .shadow(color: Color.black.opacity(0.55), radius: 15 / scale, x: 0, y: 10 / scale)
-            .scaleEffect(scale * introScale)
-            .position(center)
     }
 }
 

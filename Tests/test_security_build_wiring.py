@@ -7,7 +7,7 @@ import re
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
-TRUST = 'ThreeOneOSFive/helpers/AstraServerTrust.swift'
+TRUST = 'ThreeOneOSFive/helpers/NovaXServerTrust.swift'
 
 
 class SecurityBuildWiringTests(unittest.TestCase):
@@ -22,15 +22,21 @@ class SecurityBuildWiringTests(unittest.TestCase):
             self.assertTrue((ROOT / source).is_file(), source)
             self.assertNotRegex((ROOT / source).read_text(encoding='utf-8'), r'(?m)^import UIKit\b')
 
-    def test_compiled_ios_trust_checks_system_trust_and_the_configured_pin(self):
+    def test_compiled_ios_trust_requires_standard_tls_and_pin(self):
         source = (ROOT / 'ThreeOneOSFive/views/SecurityUtils.swift').read_text(encoding='utf-8')
-        trust = source.split('enum AstraServerTrust {')[1].split('final class CertPinningDelegate')[0]
+        trust = source.split('enum NovaXServerTrust {')[1].split('final class CertPinningDelegate')[0]
         self.assertIn('SecTrustEvaluateWithError(trust, &trustError)', trust)
-        self.assertIn('AppSecurityConfiguration.tlsCertificatePins', trust)
-        self.assertIn('if leafCertificatePins.contains(pin) { return true }', trust)
-        self.assertTrue(trust.rstrip().endswith('return false\n    }\n}'))
+        self.assertLess(trust.index('SecTrustEvaluateWithError'),
+                        trust.index('leafCertificatePins.contains(pin)'))
+        self.assertNotIn('authAndDataProtectionOnly', trust)
+        delegate = source.split('final class CertPinningDelegate')[1].split('private final class ProxyProbeDelegate')[0]
+        self.assertNotIn('authAndDataProtectionOnly', delegate)
+        self.assertNotIn('.performDefaultHandling', delegate)
+        self.assertIn('guard NovaXServerTrust.accepts', delegate)
+        self.assertIn('NovaXServerTrust.protectedHost', delegate)
+        self.assertIn('completionHandler(nil)', delegate)
         self.assertNotRegex((ROOT / 'Tests/ProtectedArtifactSelfCheck.swift').read_text(encoding='utf-8'),
-                            r'\b(?:enum|class|struct) AstraServerTrust\b')
+                            r'\b(?:enum|class|struct) NovaXServerTrust\b')
 
     def test_actual_tls_delegate_is_in_the_ios_sources_build_phase(self):
         project = (ROOT / 'ThreeOneOSFive.xcodeproj/project.pbxproj').read_text(encoding='utf-8')
@@ -42,7 +48,7 @@ class SecurityBuildWiringTests(unittest.TestCase):
         phase = project.split('/* Begin PBXSourcesBuildPhase section */')[1].split(
             '/* End PBXSourcesBuildPhase section */')[0]
         self.assertIn(build[1] + ',', phase)
-        self.assertNotIn('AstraServerTrust.swift in Sources', phase)
+        self.assertNotIn('NovaXServerTrust.swift in Sources', phase)
 
     def test_moving_trust_preserves_the_host_origin_and_leaf_pin(self):
         source = (ROOT / TRUST).read_text(encoding='utf-8')
@@ -56,24 +62,14 @@ class SecurityBuildWiringTests(unittest.TestCase):
             self.assertEqual(decoded, expected)
         self.assertIn('SjzSZU44vxnR21HP6KwHfgfMQGx76tNxVt9eliXroMk=', source)
 
-    def test_framework_gate_checks_rust_exports_not_the_app_objc_helper(self):
+    def test_framework_gate_and_workflow_have_no_removed_engine_artifacts(self):
         workflow = (ROOT / '.github/workflows/build.yml').read_text(encoding='utf-8')
         gate = (ROOT / 'ReleaseTools/verify_native_compatibility.py').read_text(encoding='utf-8')
-        script = (ROOT / 'ReleaseTools/build_airlift_compat.sh').read_text(encoding='utf-8')
-        exports = gate.split('REQUIRED_EXPORTS =')[1].split('REQUIRED_MARKERS =')[0]
-        self.assertNotIn('_ALGetGrappaToken', exports)
-        for symbol in ['_al_exploit_run', '_al_exploit_write_dir', '_al_pairing_run_host']:
-            self.assertIn(symbol, exports)
-        for platform in ['ios-arm64', 'ios-arm64-simulator']:
-            self.assertIn(platform, script)
-        self.assertIn('--archive "$DEVICE" --max-ios "$MIN_IOS"', script)
-        self.assertIn('--archive "$SIM" --platform simulator --max-ios "$MIN_IOS"', script)
-        self.assertLess(workflow.index('bash ReleaseTools/build_airlift_compat.sh'), workflow.index('- name: Build App'))
-        # Do not accidentally remove the independent post-link patch checks.
-        for marker in ['RemoteXPC timed out after 6s', 'timeout fallback trying raw RPPairing',
-                       'AirTraffic write timed out after 180s; operation cancelled',
-                       '! strings "$APP_NAME/$EXECUTABLE" | grep -F "proceeding with direct writeDirectory"']:
-            self.assertIn(marker, workflow)
+        self.assertNotIn('build_airlift_compat.sh', workflow)
+        self.assertNotIn('AirliftFFI', workflow)
+        self.assertNotIn('AirTraffic', gate)
+        self.assertIn('python3 ReleaseTools/verify_native_compatibility.py --app "$APP_NAME" --max-ios 16.0', workflow)
+        self.assertIn('! strings "$APP_NAME/$EXECUTABLE" | grep -F "proceeding with direct writeDirectory"', workflow)
 
     def test_network_only_distribution_does_not_quarantine_unsigned_installs(self):
         app = (ROOT / 'ThreeOneOSFive/App.swift').read_text(encoding='utf-8')

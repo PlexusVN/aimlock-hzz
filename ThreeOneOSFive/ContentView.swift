@@ -4,19 +4,15 @@ import UIKit
 struct ContentView: View {
     @Environment(\.appLanguage) private var language
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.hasAppVideoBackground) private var hasAppVideoBackground
     @EnvironmentObject private var patchDraftCoordinator: PatchDraftCoordinator
     @EnvironmentObject private var authManager: AuthManager
     @EnvironmentObject private var appState: AppState
     @EnvironmentObject private var updateManager: UpdateManager
     @State private var tabNavigation: AppTabNavigationState
-    @State private var mountedSections: Set<AppSection> = [.features]
-    @State private var heartbeatTimer: Timer?
-    @Environment(\.scenePhase) private var scenePhase
     @Namespace private var tabAnimationNamespace
     @State private var showLoginSuccessPopup = false
     @State private var showSettings = false
+    @StateObject private var forgeStore = ForgeStudioStore()
 
     init() {
 #if targetEnvironment(simulator)
@@ -27,7 +23,7 @@ struct ContentView: View {
         } else if arguments.contains("--simulate-patch-tab") {
             initialTab = 2
         } else {
-            initialTab = AppSection.features.rawValue
+            initialTab = AppSection.aim.rawValue
         }
         _tabNavigation = State(initialValue: AppTabNavigationState(selectedTab: initialTab))
 #else
@@ -57,15 +53,6 @@ struct ContentView: View {
         }
         .onAppear {
             tabNavigation.reconcileSelection(with: featureVisibility)
-            mountedSections.insert(selectedVisibleSection)
-            startHeartbeat()
-        }
-        .onDisappear {
-            heartbeatTimer?.invalidate()
-            heartbeatTimer = nil
-        }
-        .onChange(of: scenePhase) { phase in
-            if phase == .active { startHeartbeat() }
         }
     }
 
@@ -79,13 +66,25 @@ struct ContentView: View {
 
     private var compactLayout: some View {
         ZStack(alignment: .bottom) {
-            GamingBackdrop()
+            ZStack {
+                ForEach(featureVisibility.visibleSections) { section in
+                    let isSelected = section.rawValue == tabNavigation.selectedTab
 
-            mountedTabContents
+                    sectionContent(section)
+                        .opacity(isSelected ? 1 : 0)
+                        .allowsHitTesting(isSelected)
+                        .accessibilityHidden(!isSelected)
+                        .zIndex(isSelected ? 1 : 0)
+                }
+            }
+            // Chỉ cross-fade opacity. Blur/scale/offset trên toàn bộ ScrollView
+            // buộc GPU render lại nhiều lớp lớn và gây khựng khi đổi tab.
+            .animation(AppTheme.gamingContentFade, value: tabNavigation.selectedTab)
 
             customFloatingTabBar
                 .zIndex(10)
         }
+        .background(GamingBackdrop())
         .preferredColorScheme(.dark)
     }
 
@@ -98,20 +97,13 @@ struct ContentView: View {
                     selectTab(section.rawValue)
                 } label: {
                     VStack(spacing: 3) {
-                        Group {
-                            if section == .features {
-                                AimlockReticleIcon().frame(width: 20, height: 20)
-                            } else {
-                                Image(systemName: section.systemImage)
-                                    .frame(width: 20, height: 20)
-                            }
-                        }
+                        Image(systemName: section.systemImage)
                             .font(.system(size: 19, weight: isSelected ? .bold : .medium))
-                            .foregroundColor(isSelected ? AppTheme.gamingBackground : AppTheme.gamingTextSecondary)
-                            .scaleEffect(reduceMotion ? 1 : (isSelected ? 1.04 : 1))
+                            .foregroundColor(isSelected ? Color(hex: 0x171819) : AppTheme.gamingTextSecondary)
+                            .scaleEffect(isSelected ? 1.08 : 0.94)
                         Text(language.text(section.titleKey))
-                            .font(.system(size: 11, weight: .semibold))
-                            .foregroundColor(isSelected ? AppTheme.gamingBackground : AppTheme.gamingTextSecondary)
+                            .font(.system(size: 10, weight: .semibold, design: .rounded))
+                            .foregroundColor(isSelected ? Color(hex: 0x171819) : AppTheme.gamingTextSecondary)
                             .lineLimit(1)
                             .minimumScaleFactor(0.8)
                     }
@@ -120,20 +112,19 @@ struct ContentView: View {
                     .background(
                         ZStack {
                             if isSelected {
-                                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                Capsule()
                                     .fill(AppTheme.gamingAccentGradient)
                                     .overlay(
-                                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                        Capsule()
                                             .stroke(Color.white.opacity(0.2), lineWidth: 0.8)
                                     )
-                                    .shadow(color: Color.black.opacity(0.18), radius: 6, x: 0, y: 3)
+                                    .shadow(color: Color.black.opacity(0.35), radius: 10, x: 0, y: 4)
                                     .matchedGeometryEffect(id: "TAB_BG", in: tabAnimationNamespace)
                             }
                         }
                     )
                 }
-                .buttonStyle(GamingPressButtonStyle(scale: 0.985))
-                .accessibilityAddTraits(isSelected ? .isSelected : [])
+                .buttonStyle(GamingPressButtonStyle(scale: 0.96))
             }
         }
         .padding(.horizontal, 6)
@@ -141,16 +132,18 @@ struct ContentView: View {
         .animation(AppTheme.gamingTabSpring, value: tabNavigation.selectedTab)
         .background(
             ZStack {
-                RoundedRectangle(cornerRadius: 14, style: .continuous).fill(AppTheme.gamingSurface.opacity(0.96))
+                Capsule().fill(.ultraThinMaterial)
+                Capsule().fill(AppTheme.gamingSurface.opacity(0.88))
             }
         )
         .overlay(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .stroke(AppTheme.gamingBorder, lineWidth: 1)
+            Capsule()
+                .stroke(AppTheme.gamingBorderGradient, lineWidth: 1)
         )
+        .shadow(color: Color.black.opacity(0.32), radius: 22, x: 0, y: 9)
         .shadow(color: Color.black.opacity(0.5), radius: 18, x: 0, y: 12)
         .padding(.horizontal, 20)
-        .padding(.bottom, 12)
+        .padding(.bottom, 18)
         .highPriorityGesture(
             DragGesture()
                 .onEnded { value in
@@ -172,17 +165,11 @@ struct ContentView: View {
             List {
                 ForEach(featureVisibility.visibleSections) { section in
                     Button {
-                        selectTab(section.rawValue)
-                    } label: {
-                        Label {
-                            Text(language.text(section.titleKey))
-                        } icon: {
-                            if section == .features {
-                                AimlockReticleIcon().frame(width: 20, height: 20)
-                            } else {
-                                Image(systemName: section.systemImage)
-                            }
+                        withAnimation(.easeInOut(duration: 0.18)) {
+                            tabNavigation.select(section.rawValue)
                         }
+                    } label: {
+                        Label(language.text(section.titleKey), systemImage: section.systemImage)
                             .fontWeight(section.rawValue == tabNavigation.selectedTab ? .semibold : .regular)
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .contentShape(Rectangle())
@@ -198,12 +185,11 @@ struct ContentView: View {
                     )
                 }
             }
-            .scrollContentBackground(hasAppVideoBackground ? .hidden : .automatic)
-            .appVideoNavigationSurface()
             .navigationTitle("Aimlock Hzz")
             .navigationSplitViewColumnWidth(min: 210, ideal: 240, max: 300)
         } detail: {
-            mountedTabContents
+            sectionContent(selectedVisibleSection)
+                .id(selectedVisibleSection.rawValue)
         }
         .navigationSplitViewStyle(.balanced)
     }
@@ -211,6 +197,18 @@ struct ContentView: View {
     @ViewBuilder
     private func sectionContent(_ section: AppSection) -> some View {
         switch section {
+        case .aim:
+            AimForgeTabView(store: forgeStore, showSettings: $showSettings)
+                .environmentObject(authManager)
+        case .shader:
+            ShaderForgeTabView(store: forgeStore, showSettings: $showSettings)
+                .environmentObject(authManager)
+        case .skin:
+            SkinForgeTabView(store: forgeStore, showSettings: $showSettings)
+                .environmentObject(authManager)
+        case .chams:
+            ChamsForgeTabView(store: forgeStore, showSettings: $showSettings)
+                .environmentObject(authManager)
         case .home:
             DashboardView()
         case .files:
@@ -218,9 +216,9 @@ struct ContentView: View {
         case .patches:
             PatchProjectsView()
         case .features:
-            FeaturesView(showSystemDashboard: $showSettings)
+            EmptyView()
         case .guides:
-            GuidesView(showSystemDashboard: $showSettings)
+            EmptyView()
         case .cleaner:
             EmptyView()
         case .wallpapers:
@@ -231,21 +229,6 @@ struct ContentView: View {
         case .profile:
             ProfileView(showSystemDashboard: $showSettings)
                 .environmentObject(authManager)
-        }
-    }
-
-    // Mount once on first visit and retain navigation/scroll state. Only the
-    // small tab indicator animates; full-screen scroll surfaces do not cross-fade.
-    private var mountedTabContents: some View {
-        ZStack {
-            ForEach(featureVisibility.visibleSections.filter { mountedSections.contains($0) }) { section in
-                let selected = section == selectedVisibleSection
-                sectionContent(section)
-                    .opacity(selected ? 1 : 0)
-                    .allowsHitTesting(selected)
-                    .accessibilityHidden(!selected)
-                    .zIndex(selected ? 1 : 0)
-            }
         }
     }
 
@@ -264,22 +247,10 @@ struct ContentView: View {
         )
     }
 
-    private func startHeartbeat() {
-        heartbeatTimer?.invalidate()
-        heartbeatTimer = Timer.scheduledTimer(withTimeInterval: 300, repeats: true) { _ in
-            Task { @MainActor in
-                if authManager.authState == .verified {
-                    let _ = DecoyAuth.checkLicenseIntegrity(authManager.licenseKey)
-                    let _ = DecoyAuth.validateHMAC(key: authManager.licenseKey, payload: authManager.hwid)
-                }
-            }
-        }
-    }
-
     private var selectedVisibleSection: AppSection {
         guard let section = AppSection(rawValue: tabNavigation.selectedTab),
               featureVisibility.isVisible(section) else {
-            return featureVisibility.visibleSections.first ?? .features
+            return featureVisibility.visibleSections.first ?? .aim
         }
         return section
     }
@@ -291,9 +262,9 @@ struct ContentView: View {
         }
 
         Haptics.selection()
-        if let section = AppSection(rawValue: target), featureVisibility.isVisible(section) {
-            mountedSections.insert(section)
-        }
+
+        // Hai animation đã được scope riêng cho content và indicator ở trên.
+        // Không dùng withAnimation toàn cục vì nó làm mọi ScrollView con cùng animate.
         tabNavigation.select(target)
     }
 }
@@ -303,6 +274,10 @@ struct ContentView: View {
 private extension AppSection {
     var titleKey: String {
         switch self {
+        case .aim: return "Aim"
+        case .shader: return "Shader"
+        case .skin: return "Skin"
+        case .chams: return "Chams"
         case .home: return "tab.system"
         case .files: return "tab.files"
         case .patches: return "tab.patches"
@@ -317,10 +292,14 @@ private extension AppSection {
 
     var systemImage: String {
         switch self {
+        case .aim: return "scope"
+        case .shader: return "square.3.layers.3d"
+        case .skin: return "tshirt.fill"
+        case .chams: return "person.crop.circle.badge.checkmark"
         case .home: return "gearshape.2.fill"
         case .files: return "folder.fill"
         case .patches: return "shippingbox.fill"
-        case .features: return "scope"
+        case .features: return "wand.and.stars"
         case .guides: return "book.fill"
         case .cleaner: return "sparkles"
         case .wallpapers: return "photo.on.rectangle.angled"
@@ -349,9 +328,6 @@ private struct DashboardView: View {
                         deviceInfoPanel
                         systemInfoPanel
                         statusPanel
-                        if ExploitSupportPolicy.currentAccessProvider == .airLift {
-                            AirLiftDashboardCard()
-                        }
                         appInfoPanel
                     }
                     .padding(.horizontal, 16)
@@ -383,11 +359,18 @@ private struct DashboardView: View {
 
     private var headerCard: some View {
         HStack(spacing: 14) {
-            AppLogo(size: 64)
+            ZStack {
+                RoundedRectangle(cornerRadius: 18, style: .continuous)
+                    .fill(AppTheme.ink)
+                    .frame(width: 64, height: 64)
+                Image(systemName: "shield.checkered")
+                    .font(.system(size: 26, weight: .medium))
+                    .foregroundStyle(.white)
+            }
 
             VStack(alignment: .leading, spacing: 4) {
                 Text("Aimlock Hzz")
-                    .font(.system(size: 22, weight: .bold, design: .default))
+                    .font(.system(size: 22, weight: .bold, design: .rounded))
                     .foregroundStyle(AppTheme.ink)
                 Text("Hệ thống & Thiết bị")
                     .font(.system(size: 12, weight: .semibold, design: .monospaced))
@@ -398,9 +381,9 @@ private struct DashboardView: View {
         .padding(20)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(AppTheme.paperRaised)
-        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
         .overlay(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
+            RoundedRectangle(cornerRadius: 20, style: .continuous)
                 .stroke(AppTheme.grey200, lineWidth: 1)
         )
         .shadow(color: Color.black.opacity(0.05), radius: 14, x: 0, y: 6)
@@ -451,7 +434,7 @@ private struct DashboardView: View {
                     .font(.system(size: 14))
                     .foregroundStyle(appState.isSupported ? AppTheme.statusSuccess : AppTheme.statusError)
                 Text("Tương thích")
-                    .font(.system(size: 13, weight: .medium, design: .default))
+                    .font(.system(size: 13, weight: .medium, design: .rounded))
                     .foregroundStyle(AppTheme.grey700)
                 Spacer()
                 Text(appState.accessLevelDescription)
@@ -474,7 +457,7 @@ private struct DashboardView: View {
                                 : (appState.exploitStatus.isSuccess ? AppTheme.statusSuccess : AppTheme.statusError)
                         )
                     Text("Kernel Exploit")
-                        .font(.system(size: 13, weight: .medium, design: .default))
+                        .font(.system(size: 13, weight: .medium, design: .rounded))
                         .foregroundStyle(AppTheme.grey700)
                     Spacer()
                     if appState.kernelExploitRunning {
@@ -504,6 +487,8 @@ private struct DashboardView: View {
             infoRow(label: "Phiên bản", value: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0", icon: "tag")
             divider
             infoRow(label: "Build Number", value: Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "1", icon: "number")
+            divider
+            infoRow(label: "Developer", value: "Minh Khải & Sơn Dev", icon: "person.fill")
         }
         .padding(16)
         .background(cardBackground)
@@ -524,7 +509,7 @@ private struct DashboardView: View {
                 .font(.system(size: 13, weight: .bold))
                 .foregroundStyle(AppTheme.ink)
             Text(title)
-                .font(.system(size: 14, weight: .bold, design: .default))
+                .font(.system(size: 14, weight: .bold, design: .rounded))
                 .foregroundStyle(AppTheme.ink)
             Spacer()
         }
@@ -537,7 +522,7 @@ private struct DashboardView: View {
                 .foregroundStyle(AppTheme.ink)
                 .frame(width: 20)
             Text(label)
-                .font(.system(size: 13, weight: .medium, design: .default))
+                .font(.system(size: 13, weight: .medium, design: .rounded))
                 .foregroundStyle(AppTheme.grey700)
             Spacer()
             Text(value)
@@ -547,10 +532,10 @@ private struct DashboardView: View {
     }
 
     private var cardBackground: some View {
-        RoundedRectangle(cornerRadius: 12, style: .continuous)
+        RoundedRectangle(cornerRadius: 16, style: .continuous)
             .fill(AppTheme.paperRaised)
             .overlay(
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
                     .stroke(AppTheme.grey200, lineWidth: 1)
             )
             .shadow(color: Color.black.opacity(0.05), radius: 14, x: 0, y: 6)

@@ -165,7 +165,7 @@ public final class DeviceIdentityService {
     }
     /// Partial Keychain loss is an existing identity, not first enrollment.
     /// Check before getOrCreateKey so missing material cannot be regenerated
-    /// in the old namespace without administrator-authorized recovery.
+    /// in the old namespace without server-authorized recovery.
     func hasRememberedIdentity() throws -> Bool {
         for base in Self.identityTags + ["server_license_key_id"] {
             if try readData(tag: storageTag(base)) != nil { return true }
@@ -226,7 +226,7 @@ public final class DeviceIdentityService {
     }
     private func storageTag(_ base: String) -> String {
         guard let licenseBinding else { return base }
-        let prefix = "astra.identity.v3.\(licenseBinding)"
+        let prefix = "novax.identity.v3.\(licenseBinding)"
         return recoveryGeneration.map { "\(prefix).generation.\($0).\(base)" } ?? "\(prefix).\(base)"
     }
 
@@ -244,7 +244,7 @@ public final class DeviceIdentityService {
               licenseBinding.range(of: #"^[0-9a-f]{64}$"#, options: .regularExpression) != nil else {
             throw DeviceIdentityError.invalidInput
         }
-        return "astra.identity.v3.\(licenseBinding).\(suffix)"
+        return "novax.identity.v3.\(licenseBinding).\(suffix)"
     }
     private func readGeneration(_ suffix: String) throws -> String? {
         guard let text = try readText(recoveryControlTag(suffix)) else { return nil }
@@ -386,7 +386,7 @@ public final class DeviceIdentityService {
                     return pending
                 }
             } catch {
-                // Caller must first verify a NEW administrator ticket. Only an
+                // Caller must first verify NEW server authorization. Only an
                 // unreadable candidate may be superseded; all archived data and
                 // the old pointer survive until the replacement is durable.
                 switch error {
@@ -556,7 +556,7 @@ public final class DeviceIdentityService {
                               hwid: String, installationID: String) throws -> String {
         let material = try existingResumeMaterial()
         guard UUID(uuidString: installationID) != nil else { throw DeviceIdentityError.invalidInput }
-        let fields = ["ASTRA-ENROLL-V2-RECIPIENT", challengeID, challenge,
+        let fields = ["NOVAX-ENROLL-V2-RECIPIENT", challengeID, challenge,
                       key.trimmingCharacters(in: .whitespacesAndNewlines),
                       hwid.trimmingCharacters(in: .whitespacesAndNewlines), installationID.lowercased(),
                       material.signing, material.assurance.rawValue, material.agreement]
@@ -665,7 +665,7 @@ public final class DeviceIdentityService {
         let identity = try getOrCreateKey()
         guard publicKeyX963 == identity.publicKeyX963Base64, assurance == identity.assurance,
               try installationID() == installId.lowercased() else { throw DeviceIdentityError.invalidIdentity }
-        var fields = [agreementPublicKeyX963 == nil ? "ASTRA-ENROLL-V2" : "ASTRA-ENROLL-V2-RECIPIENT",
+        var fields = [agreementPublicKeyX963 == nil ? "NOVAX-ENROLL-V2" : "NOVAX-ENROLL-V2-RECIPIENT",
                       challengeId, challenge, key.trimmingCharacters(in: .whitespacesAndNewlines),
                       hwid.trimmingCharacters(in: .whitespacesAndNewlines), installId.lowercased(),
                       publicKeyX963, assurance.rawValue]
@@ -685,7 +685,7 @@ public final class DeviceIdentityService {
         guard try persistedEnrollmentID() == deviceKeyId.lowercased() else {
             throw DeviceIdentityError.invalidIdentity
         }
-        let fields = ["ASTRA-REQ-V2", method.uppercased(), path, bodySha256,
+        let fields = ["NOVAX-REQ-V2", method.uppercased(), path, bodySha256,
                       sessionId, deviceKeyId, nonce, String(timestamp), String(counter)]
         if sessionId.isEmpty {
             guard method.uppercased() == "POST",

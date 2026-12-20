@@ -10,41 +10,37 @@ struct ThreeOneOSFiveApp: App {
     @StateObject private var authManager = AuthManager()
     @StateObject private var featurePatchService = FeaturePatchService()
     @StateObject private var updateManager = UpdateManager.shared
-    @StateObject private var gatekeeper = AirLiftGatekeeperManager.shared
     @StateObject private var networkAccess = NetworkAccessGate.shared
+    @StateObject private var deviceIntegrity = AppIntegrityRuntime.shared
     @StateObject private var containerScan = ContainerScanProgress.shared
     @StateObject private var ios27Preparation = IOS27ContainerPreparation.shared
     @AppStorage(AppLanguage.storageKey) private var languageCode = AppLanguage.vietnamese.rawValue
     @State private var showMainInterface = false
     @Environment(\.scenePhase) private var scenePhase
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     init() {
         setupLogCapture()
         log("app: Aimlock Hzz launching — iOS \(AppInfo.osVersion) (\(AppInfo.osBuild)) \(AppInfo.machineName)")
         configureAppearance()
-        if requiresWorseQueryPreparation {
-            IOS27ContainerPreparation.shared.configureTargets(bundleIDs: AppSecurityConfiguration.protectedBundleIDs)
-        }
     }
 
     private func configureAppearance() {
-        // Charcoal chrome with native San Francisco typography.
+        // Trắng hoàn toàn theo design.md doanh nghiệp 2026
         let navAppearance = UINavigationBarAppearance()
         navAppearance.configureWithOpaqueBackground()
-        navAppearance.backgroundColor = UIColor(red: 0.090, green: 0.094, blue: 0.098, alpha: 1)
+        navAppearance.backgroundColor = UIColor(red: 0.090, green: 0.094, blue: 0.098, alpha: 0.96)
         navAppearance.titleTextAttributes = [.foregroundColor: UIColor.white]
         navAppearance.largeTitleTextAttributes = [.foregroundColor: UIColor.white]
         UINavigationBar.appearance().standardAppearance = navAppearance
         UINavigationBar.appearance().scrollEdgeAppearance = navAppearance
-        UINavigationBar.appearance().tintColor = UIColor(white: 0.96, alpha: 1)
+        UINavigationBar.appearance().tintColor = UIColor(red: 0.961, green: 0.961, blue: 0.957, alpha: 1)
 
         let tabAppearance = UITabBarAppearance()
         tabAppearance.configureWithOpaqueBackground()
-        tabAppearance.backgroundColor = UIColor(red: 0.090, green: 0.094, blue: 0.098, alpha: 1)
+        tabAppearance.backgroundColor = UIColor(red: 0.090, green: 0.094, blue: 0.098, alpha: 0.96)
         UITabBar.appearance().standardAppearance = tabAppearance
         UITabBar.appearance().scrollEdgeAppearance = tabAppearance
-        UITabBar.appearance().tintColor = UIColor(white: 0.96, alpha: 1)
+        UITabBar.appearance().tintColor = UIColor(red: 0.961, green: 0.961, blue: 0.957, alpha: 1)
     }
 
     private var language: AppLanguage {
@@ -52,31 +48,19 @@ struct ThreeOneOSFiveApp: App {
     }
 
     private var requiresWorseQueryPreparation: Bool {
-        ExploitSupportPolicy.currentRequiresWorseQueryPreparation
+        return ExploitSupportPolicy.currentRequiresDirectPreparation
     }
 
     var body: some Scene {
         WindowGroup {
             ZStack {
-                AppVideoBackdrop(video: authManager.authState == .verified ? .main : .login)
-                    .zIndex(0)
                 // Một màn hình duy nhất: SplashLoginView gộp loading + login
                 // → liền mạch, không có "chuyển cảnh" giữa 2 view (giống HTML)
                 Group {
                     if authManager.authState == .verified && requiresWorseQueryPreparation && !ios27Preparation.didContinue {
-                        IOS27PreparationView(preparation: ios27Preparation)
+                        IOS27PreparationView(preparation: ios27Preparation, auth: authManager)
+                            .id(authManager.authenticationRevision)
                             .zIndex(2)
-                    } else if authManager.authState == .verified && gatekeeper.requiresPairingForCurrentDevice && !gatekeeper.canBypassGatekeeper {
-                        IOS27PairingSetupView(auth: authManager) {
-                            withAnimation(.easeInOut(duration: 0.32)) {
-                                showMainInterface = true
-                            }
-                        }
-                        .environmentObject(appState)
-                        .environmentObject(authManager)
-                        .environmentObject(updateManager)
-                        .transition(.opacity.combined(with: .scale(scale: 1.01)))
-                        .zIndex(2)
                     } else if showMainInterface {
                         ContentView()
                             .environmentObject(appState)
@@ -117,25 +101,23 @@ struct ThreeOneOSFiveApp: App {
                         .transition(.opacity)
                         .zIndex(3)
                 }
-                if !networkAccess.isAllowed {
+                if AppSecurityConfiguration.networkProtectionEnforced && !networkAccess.isAllowed {
                     NetworkAccessBlockedView(gate: networkAccess)
                         .zIndex(100)
                 }
+                if AppSecurityConfiguration.deviceEnvironmentEnforced && !deviceIntegrity.allowed {
+                    DeviceEnvironmentBlockedView(integrity: deviceIntegrity)
+                        .zIndex(101)
+                }
             }
-            .environment(\.hasAppVideoBackground, true)
             .animation(.easeInOut(duration: 0.32), value: showMainInterface)
             .animation(.easeInOut(duration: 0.32), value: ios27Preparation.didContinue)
             .preferredColorScheme(.dark)
-            .transaction { transaction in
-                if reduceMotion {
-                    transaction.animation = nil
-                    transaction.disablesAnimations = true
-                }
-            }
             .task(id: authManager.authState == .verified) {
                 guard authManager.authState == .verified else {
                     showMainInterface = false
                     ios27Preparation.reset()
+                    featurePatchService.invalidateCatalog()
                     return
                 }
 
@@ -147,6 +129,10 @@ struct ThreeOneOSFiveApp: App {
                 }
             }
             .onAppear {
+                ios27Preparation.configureTargetLoader {
+                    try await featurePatchService.preparationTargets(auth: authManager)
+                }
+                deviceIntegrity.setActive(scenePhase == .active)
                 networkAccess.setActive(scenePhase == .active)
                 updateManager.checkForUpdate()
                 appState.detectSupport()
@@ -154,12 +140,8 @@ struct ThreeOneOSFiveApp: App {
             .onChange(of: scenePhase) { phase in
                 // Switching to Settings invalidates the old network lease before
                 // any future API/apply work. Foreground always verifies again.
+                deviceIntegrity.setActive(phase == .active)
                 networkAccess.setActive(phase == .active)
-                if phase != .active && ExploitSupportPolicy.currentAccessProvider == .airLift {
-                    AirLiftTunnelManager.shared.cancelPendingChecks()
-                    AirLiftPairingManager.shared.cancelPendingChecks()
-                    AirTrafficProtocolClient.shared.cancelPendingChecks()
-                }
                 guard phase == .active else { return }
                 updateManager.checkForUpdate()
                 appState.detectSupport()
@@ -174,16 +156,65 @@ struct ThreeOneOSFiveApp: App {
                     Task { await featurePatchService.syncFromServer(auth: authManager) }
                 }
             }
+            .onChange(of: deviceIntegrity.blocked) { isBlocked in
+                if isBlocked {
+                    ProtectedDownloadService.shared.reset()
+                }
+            }
             .onChange(of: authManager.authState) { state in
                 updateManager.checkForUpdate()
                 if state == .verified {
                     Task { await featurePatchService.syncFromServer(auth: authManager) }
                 }
             }
+            .onChange(of: authManager.authenticationRevision) { _ in
+                // Catalog capabilities and native discovery belong to the
+                // current license context; late work cannot authorize a new one.
+                featurePatchService.invalidateCatalog()
+                ios27Preparation.reset()
+            }
             .onOpenURL { url in
                 patchDraftCoordinator.presentImport(url)
             }
         }
+    }
+}
+
+private struct DeviceEnvironmentBlockedView: View {
+    @ObservedObject var integrity: AppIntegrityRuntime
+
+    var body: some View {
+        ZStack {
+            AppTheme.gamingBackground.ignoresSafeArea()
+            VStack(spacing: 18) {
+                Image(systemName: "lock.shield")
+                    .font(.system(size: 38))
+                    .foregroundColor(AppTheme.gamingBlueBright)
+                Text(integrity.blocked ? "Thiết bị không được hỗ trợ" : "Kiểm tra bảo mật thiết bị")
+                    .font(.title3.weight(.semibold))
+                    .foregroundColor(AppTheme.gamingText)
+                Text(integrity.failureDetail ?? "Đang kiểm tra môi trường thiết bị trước khi kết nối máy chủ.")
+                    .foregroundColor(AppTheme.gamingTextSecondary)
+                    .multilineTextAlignment(.center)
+                if integrity.blocked {
+                    Text("Hãy gỡ công cụ can thiệp, khởi động lại thiết bị ở trạng thái không jailbreak rồi mở lại Aimlock Hzz.")
+                        .font(.footnote)
+                        .foregroundColor(AppTheme.gamingTextSecondary)
+                        .multilineTextAlignment(.center)
+                } else {
+                    ProgressView().tint(AppTheme.gamingBlueBright)
+                    Button("Kiểm tra lại") {
+                        Task { _ = await integrity.verifyNow(force: true) }
+                    }
+                    .buttonStyle(.borderedProminent)
+                }
+            }
+            .padding(28)
+            .frame(maxWidth: 460)
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityAddTraits(.isModal)
+        .interactiveDismissDisabled()
     }
 }
 
@@ -212,7 +243,6 @@ private struct NetworkAccessBlockedView: View {
                     }
                     .buttonStyle(.borderedProminent)
                     .tint(AppTheme.gamingBlue)
-                    .foregroundStyle(AppTheme.gamingBackground)
                 }
             }
             .padding(28)
@@ -242,23 +272,13 @@ class AppState: ObservableObject {
 
     private var autoRunAttempted = false
     private var isCheckingDirectAccess = false
-    private var didCheckDirectAccess = false
-
-    private func completeDirectAccessProbe(_ available: Bool) {
-        hasDirectDirectoryAccess = available
-        isCheckingDirectAccess = false
-        didCheckDirectAccess = true
-        // The direct probe owns the first decision. Do not launch a second
-        // access mechanism while its result is still pending.
-        maybeAutoRunKernelExploit()
-    }
 
     func checkDirectDirectoryAccessAsync() {
         // Probe only the selected 3105 route. Worse_query waits for its explicit
-        // preparation gate; AirLift waits for pairing and transport checks.
+        // preparation gate.
         guard ExploitSupportPolicy.currentAccessProvider == .legacy3105 else { return }
         #if targetEnvironment(simulator)
-        DispatchQueue.main.async { self.completeDirectAccessProbe(true) }
+        DispatchQueue.main.async { self.hasDirectDirectoryAccess = true }
         #else
         guard !isCheckingDirectAccess else { return }
         isCheckingDirectAccess = true
@@ -269,17 +289,19 @@ class AppState: ObservableObject {
                     let docPath = (path as NSString).appendingPathComponent("Documents")
                     if FileManager.default.isWritableFile(atPath: docPath) {
                         DispatchQueue.main.async {
-                            self.completeDirectAccessProbe(true)
+                            self.hasDirectDirectoryAccess = true
+                            self.isCheckingDirectAccess = false
                         }
                         return
                     }
-                    // Preparation observes existing access. Creating/deleting
-                    // a probe inside an app's Documents directory is not a
-                    // prerequisite; actual writes belong to the transaction.
+                    // Startup only observes access. Writability is established
+                    // by the authenticated transaction, never by overwriting or
+                    // deleting a fixed filename in another application's data.
                 }
             }
             DispatchQueue.main.async {
-                self.completeDirectAccessProbe(false)
+                self.hasDirectDirectoryAccess = false
+                self.isCheckingDirectAccess = false
             }
         }
         #endif
@@ -294,44 +316,56 @@ class AppState: ObservableObject {
     }
 
     var isSupported: Bool {
-        let version = AppInfo.versionTuple
-        return ExploitSupportPolicy.isSupported(
-            major: version.major,
-            minor: version.minor,
-            patch: version.patch,
-            build: AppInfo.osBuild
-        )
+        ExploitSupportPolicy.currentStorageMode != .unsupported
     }
 
-    var hasFullAccess: Bool { hasDirectDirectoryAccess && hasSandboxAccess && exploitStatus.isSuccess }
+    /// Full sandbox access is a stronger capability than a usable provider.
+    /// 3105 can still patch with kernel R/W when the sandbox probe is false.
+    var hasFullAccess: Bool { hasSandboxAccess && exploitStatus.isSuccess }
+
+    /// Provider-aware write capability. Scoped providers become usable after
+    /// their preparation gate; they do not claim a global sandbox escape.
+    var hasUsableWriteAccess: Bool {
+        switch ExploitSupportPolicy.currentEffectiveAccessProvider {
+        case .legacy3105:
+            return isSupported && (hasDirectDirectoryAccess || hasSandboxAccess || exploitStatus.isSuccess)
+        case .worseQuery, .hotdog:
+            return isSupported
+        case .unsupported:
+            return false
+        }
+    }
 
     var accessLevelDescription: String {
-        switch ExploitSupportPolicy.currentStorageMode {
-        case .direct:
-            return "Hỗ trợ · Ghi trực tiếp"
-        case .airLift:
-            switch ExploitSupportPolicy.currentPairingMode {
-            case .importedFile:
-                return "Hỗ trợ · AirLift · File pair máy tính"
-            case .onDeviceOrImportedFile:
-                return "Hỗ trợ · AirLift · Pair trên máy/file"
-            case .none, .unavailable:
-                return "Hỗ trợ · AirLift"
-            }
+        switch ExploitSupportPolicy.currentEffectiveAccessProvider {
+        case .legacy3105:
+            return "Hỗ trợ · 3105"
+        case .worseQuery:
+            return "Hỗ trợ · worse_query"
+        case .hotdog:
+            return "Hỗ trợ · hotd0g"
         case .unsupported:
             return "Không hỗ trợ"
         }
     }
 
+    private var appGroupProbeInFlight = false
+
     func detectSupport() {
         checkDirectDirectoryAccessAsync()
         let v = AppInfo.versionTuple
-        let supported = ExploitSupportPolicy.isSupported(
-            major: v.major,
-            minor: v.minor,
-            patch: v.patch,
-            build: AppInfo.osBuild
-        )
+        if v.major >= 26 && !WorseQueryHelper.isGroupProbeCompleted && !appGroupProbeInFlight {
+            appGroupProbeInFlight = true
+            WorseQueryHelper.probeActiveAppGroupInBackground { [weak self] in
+                guard let self else { return }
+                self.appGroupProbeInFlight = false
+                self.detectSupport()
+                self.objectWillChange.send()
+            }
+        }
+
+        let provider = ExploitSupportPolicy.currentEffectiveAccessProvider
+        let supported = provider != .unsupported
 #if targetEnvironment(simulator)
         if ProcessInfo.processInfo.arguments.contains("--simulate-access") {
             exploitStatus = .success(method: "Simulator preview")
@@ -340,12 +374,24 @@ class AppState: ObservableObject {
 
         let missingBuild = ExploitSupportPolicy.requiresBuildIdentification(
             major: v.major, minor: v.minor, patch: v.patch, build: AppInfo.osBuild)
+        let awaitingGroupProbeFor27 = v.major == 27 && (v.minor == 2 || v.minor == 3)
+            && !ExploitSupportPolicy.isWorseQueryPatchedBuild(AppInfo.osBuild)
+            && !WorseQueryHelper.isGroupProbeCompleted
+        if !supported && awaitingGroupProbeFor27 {
+            unsupportedMessage = nil
+            return
+        }
         unsupportedMessage = supported ? nil : (missingBuild
             ? "Chưa xác định được build iOS 27.0 để chọn cơ chế truy cập. Hãy mở lại Aimlock Hzz rồi kiểm tra phiên bản hệ điều hành."
             : "iOS \(AppInfo.osVersion) (\(AppInfo.osBuild))")
         if let unsupportedMessage {
             exploitStatus = .unsupported(unsupportedMessage)
             return
+        }
+        if supported && !ExploitSupportPolicy.supportsKernelExploit(major: v.major, minor: v.minor, patch: v.patch) {
+            if case .unsupported = exploitStatus {
+                exploitStatus = .notStarted
+            }
         }
 
         let applicable = ExploitSupportPolicy.supportsKernelExploit(
@@ -360,9 +406,7 @@ class AppState: ObservableObject {
     }
 
     private func maybeAutoRunKernelExploit() {
-        guard didCheckDirectAccess, !isCheckingDirectAccess,
-              kernelExploitApplicable,
-              !hasSandboxAccess && !hasDirectDirectoryAccess,
+        guard !hasSandboxAccess && !hasDirectDirectoryAccess,
               !kernelExploitRunning,
               !exploitStatus.isSuccess,
               !exploitStatus.isFailed,
@@ -459,18 +503,58 @@ struct UpdateRequiredView: View {
                         Text("TẢI XUỐNG NGAY")
                             .font(.system(size: 14, weight: .bold, design: .monospaced))
                     }
-                    .foregroundColor(AppTheme.gamingBackground)
+                    .foregroundColor(.white)
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 16)
                     .background(AppTheme.ink)
-                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
                 }
                 .buttonStyle(PressableButtonStyle())
                 .padding(.horizontal, 40)
                 .padding(.top, 16)
 
+                developerCard
+                    .padding(.horizontal, 40)
+                    .padding(.top, 24)
             }
         }
     }
 
+    private var developerCard: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 8) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .stroke(AppTheme.ink, lineWidth: 1)
+                        .background(AppTheme.paperRaised)
+                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        .frame(width: 42, height: 42)
+                    Image(systemName: "person.fill")
+                        .font(.system(size: 18, weight: .medium))
+                        .foregroundColor(AppTheme.ink)
+                }
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("NHÀ PHÁT TRIỂN")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundColor(AppTheme.ink)
+                    Text("Liên hệ hỗ trợ tải bản cập nhật")
+                        .font(.system(size: 11))
+                        .foregroundColor(AppTheme.grey500)
+                }
+                Spacer()
+            }
+
+            Rectangle().fill(AppTheme.grey200).frame(height: 1).padding(.vertical, 16)
+
+            DeveloperContactsList()
+        }
+        .padding(16)
+        .background(AppTheme.paperRaised)
+        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .stroke(AppTheme.grey200, lineWidth: 1)
+        )
+    }
 }

@@ -1,5 +1,6 @@
 import SwiftUI
 import UIKit
+import UniformTypeIdentifiers
 
 struct ContainerScanProgressView: View {
     @Environment(\.dismiss) private var dismiss
@@ -10,8 +11,6 @@ struct ContainerScanProgressView: View {
     var preparationError: String?
     var onRetry: (() -> Void)?
     var onContinue: (() -> Void)?
-    var onAirLift: (() -> Void)?
-    @State private var copied = false
     private var state: ContainerScanSnapshot { progress.snapshot }
 
     var body: some View {
@@ -19,78 +18,78 @@ struct ContainerScanProgressView: View {
             AppTheme.gamingBackground.ignoresSafeArea()
             VStack(alignment: .leading, spacing: 18) {
                 HStack(spacing: 12) {
-                    Image(systemName: state.phase == .scanning ? "folder.badge.gearshape" : "folder")
+                    Image(systemName: state.phase == .scanning ? "gearshape.2" : "sparkles")
                         .font(.system(size: 30))
                         .foregroundColor(AppTheme.gamingBlueBright)
                     VStack(alignment: .leading, spacing: 4) {
                         Text(title).font(.title3.bold())
-                        Text("iOS \(AppInfo.versionTuple.major) · Quét thư mục")
+                        Text("Aimlock Hzz · Chuẩn bị chức năng")
                             .font(.caption).foregroundColor(AppTheme.gamingTextSecondary)
                     }
                     Spacer()
                     if state.phase == .scanning || isPreparing { ProgressView().tint(AppTheme.gamingBlueBright) }
                 }
-                Text(ContainerScanProgress.publicMessage(preparationError ?? (preparationReady ? "Đã quét thư mục có thể truy cập. Chọn Vào ứng dụng để tiếp tục; không cần tìm thấy game ở bước này." : state.phase == .scanning || isPreparing
-                     ? "Lần đầu có thể mất vài phút hoặc lâu hơn. Giữ Aimlock Hzz ở màn hình này; lần sau sẽ dùng đường dẫn đã lưu nếu còn hợp lệ."
-                     : state.detail.isEmpty ? "Chuẩn bị worse_query trước khi vào màn hình Chức năng." : state.detail)))
+                Text(preparationError != nil || state.phase == .failed
+                     ? "Chưa thể hoàn tất. Hãy thử lại sau giây lát."
+                     : preparationReady || state.phase == .resolved
+                     ? "Aimlock Hzz đã sẵn sàng. Bạn có thể tiếp tục."
+                     : "Vui lòng giữ Aimlock Hzz ở màn hình này trong lúc chuẩn bị.")
                     .font(.subheadline).foregroundColor(AppTheme.gamingTextSecondary)
                     .fixedSize(horizontal: false, vertical: true)
-                if !state.bundleID.isEmpty {
-                    Text(state.bundleID).font(.caption.monospaced()).lineLimit(2)
-                }
                 if state.total > 0 {
                     ProgressView(value: state.fraction).tint(AppTheme.gamingBlueBright)
                     HStack {
-                        Text("Phạm vi đã dò: \(Int(state.fraction * 100))%")
+                        Text("Tiến trình: \(Int(state.fraction * 100))%")
                         Spacer()
-                        Text("\(state.candidates) thư mục · \(state.grants) handle")
                     }.font(.caption).foregroundColor(AppTheme.gamingTextSecondary)
-                    Text("Tỷ lệ theo phạm vi dò hiện tại.")
-                        .font(.caption2).foregroundColor(AppTheme.gamingTextSecondary)
-                    Text("Đọc được: \(state.readable ?? 0) · Định danh hợp lệ: \(state.identified ?? 0) · Đúng mục tiêu: \(state.matched ?? 0)")
+                    Text("Thời gian hoàn tất có thể khác nhau tùy thiết bị.")
                         .font(.caption2).foregroundColor(AppTheme.gamingTextSecondary)
                 }
-                HStack {
-                    Text("Nhật ký tiến trình").font(.subheadline.bold())
-                    Spacer()
-                    Button(copied ? "Đã sao chép" : "Sao chép") {
-                        UIPasteboard.general.string = progress.shareText
-                        copied = true
-                    }.disabled(state.logs.isEmpty)
-                }
-                ScrollViewReader { reader in
-                    ScrollView {
-                        LazyVStack(alignment: .leading, spacing: 10) {
-                            ForEach(Array(state.logs.enumerated()), id: \.offset) { index, line in
-                                Text(line).font(.system(.caption, design: .monospaced))
-                                    .textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
-                                    .id(index)
-                            }
-                        }.padding(14)
+                if state.phase == .failed || preparationError != nil {
+                    VStack(alignment: .leading, spacing: 10) {
+                        HStack(spacing: 8) {
+                            Image(systemName: "exclamationmark.circle.fill")
+                                .foregroundColor(AppTheme.statusError)
+                            Text("Chưa thể hoàn tất chuẩn bị")
+                                .font(.subheadline.bold())
+                                .foregroundColor(AppTheme.statusError)
+                        }
+                        Text("Kiểm tra kết nối và thử lại. Nếu tình trạng tiếp diễn, hãy liên hệ hỗ trợ.")
+                            .font(.caption)
+                            .foregroundColor(AppTheme.gamingTextSecondary)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .background(Color.white.opacity(0.04))
-                    .clipShape(RoundedRectangle(cornerRadius: 12))
-                    .onChange(of: state.logs.last) { _ in
-                        guard !state.logs.isEmpty else { return }
-                        reader.scrollTo(state.logs.count - 1, anchor: .bottom)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(14)
+                    .background(AppTheme.gamingSurface)
+                    .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        .stroke(AppTheme.statusError.opacity(0.35), lineWidth: 1))
+                } else if state.phase == .resolved || preparationReady {
+                    HStack(spacing: 10) {
+                        Image(systemName: "checkmark.circle.fill")
+                            .foregroundColor(AppTheme.gamingBlueBright)
+                        Text("Đã chuẩn bị thành công.")
+                            .font(.subheadline)
+                            .foregroundColor(AppTheme.gamingText)
                     }
+                    .padding(14)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(AppTheme.gamingSurface)
+                    .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
                 }
                 if isPreparation && !isPreparing {
                     Button(preparationReady ? "Vào ứng dụng" : "Thử lại") {
                         if preparationReady { onContinue?() } else { onRetry?() }
                     }
-                    .buttonStyle(PrimaryButtonStyle())
+                    .buttonStyle(.borderedProminent).tint(AppTheme.gamingBlue)
                     .frame(maxWidth: .infinity)
-                    if let onAirLift {
-                        Button("Thiết lập AirLift dự phòng", action: onAirLift)
-                            .font(.subheadline)
-                    }
                 } else {
-                Button(state.phase == .scanning || isPreparing ? (progress.cancelPending ? "Đang dừng…" : "Dừng quét") : "Đóng") {
+                Button(state.phase == .scanning || isPreparing ? (progress.cancelPending ? "Đang dừng…" : "Dừng chuẩn bị") : "Đóng") {
                     if state.phase == .scanning { progress.requestCancellation() } else { progress.dismiss(); dismiss() }
                 }
-                .buttonStyle(PrimaryButtonStyle())
+                .buttonStyle(.borderedProminent)
+                .tint(AppTheme.gamingBlue)
                 .frame(maxWidth: .infinity)
                 .disabled(progress.cancelPending)
                 }
@@ -107,29 +106,40 @@ struct ContainerScanProgressView: View {
     private var title: String {
         if isPreparation {
             if preparationReady { return "Đã chuẩn bị xong iOS \(AppInfo.versionTuple.major)" }
-            if isPreparing { return progress.cancelPending ? "Đang dừng quét" : "Chuẩn bị quyền truy cập iOS \(AppInfo.versionTuple.major)" }
+            if isPreparing { return progress.cancelPending ? "Đang dừng chuẩn bị" : "Đang chuẩn bị Aimlock Hzz" }
             if preparationError != nil { return "Chưa chuẩn bị xong" }
-            return "Chuẩn bị quyền truy cập iOS \(AppInfo.versionTuple.major)"
+            return "Chuẩn bị Aimlock Hzz"
         }
         switch state.phase {
-        case .idle: return "Nhật ký quét thư mục"
-        case .scanning: return progress.cancelPending ? "Đang dừng quét" : "Đang tìm thư mục dữ liệu"
-        case .resolved: return "Đã tìm thấy thư mục"
-        case .failed: return "Chưa hoàn tất quét"
-        case .cancelled: return "Đã dừng quét"
-        case .interrupted: return "Phiên quét trước bị gián đoạn"
+        case .idle: return "Chuẩn bị Aimlock Hzz"
+        case .scanning: return progress.cancelPending ? "Đang dừng chuẩn bị" : "Đang chuẩn bị chức năng"
+        case .resolved: return "Đã sẵn sàng"
+        case .failed: return "Chưa hoàn tất chuẩn bị"
+        case .cancelled: return "Đã dừng chuẩn bị"
+        case .interrupted: return "Lần chuẩn bị trước bị gián đoạn"
         }
     }
 }
 
 struct IOS27PreparationView: View {
     @ObservedObject var preparation: IOS27ContainerPreparation
+    @ObservedObject var auth: AuthManager
     @ObservedObject private var progress = ContainerScanProgress.shared
-    @State private var copiedError = false
+    @State private var showCarrierPicker = false
+    @State private var carrierError: String?
 
     private var isPreparing: Bool { preparation.state == .idle || preparation.state == .preparing }
     private var isReady: Bool { preparation.state == .ready }
     private var platformLabel: String { "iOS \(AppInfo.versionTuple.major)" }
+    private var isHotdogRoute: Bool { ExploitSupportPolicy.currentEffectiveAccessProvider == .hotdog }
+
+    private var failureDetailText: String {
+        if let carrierError, !carrierError.isEmpty { return carrierError }
+        if isHotdogRoute, let diag = HotdogHelper.diagnosticMessage, !diag.isEmpty {
+            return diag
+        }
+        return "Hãy thử lại sau giây lát. Nếu tình trạng tiếp diễn, hãy liên hệ hỗ trợ."
+    }
 
     var body: some View {
         ZStack {
@@ -138,7 +148,7 @@ struct IOS27PreparationView: View {
                 VStack(spacing: 32) {
                     VStack(spacing: 20) {
                         AppLogo(size: 96)
-                            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .overlay(RoundedRectangle(cornerRadius: 21, style: .continuous)
                                 .stroke(AppTheme.gamingBorderGradient, lineWidth: 1))
                             .shadow(color: AppTheme.gamingBlue.opacity(0.20), radius: 28, y: 8)
                             .accessibilityLabel("Aimlock Hzz")
@@ -159,30 +169,20 @@ struct IOS27PreparationView: View {
 
                     preparationProgress
 
-                    if let rawFailure = preparation.failure {
-                        let failure = ContainerScanProgress.publicMessage(rawFailure)
+                    if preparation.failure != nil || carrierError != nil {
                         VStack(alignment: .leading, spacing: 12) {
                             Label("Không thể chuẩn bị \(platformLabel)", systemImage: "exclamationmark.circle.fill")
                                 .font(.subheadline.bold())
                                 .foregroundColor(AppTheme.statusError)
-                            Text(failure.replacingOccurrences(
-                                of: "Xem dòng log cuối rồi chọn Thử lại để tiếp tục.",
-                                with: "Chọn Thử lại để tiếp tục hoặc sao chép thông tin lỗi để được hỗ trợ."))
-                                .font(.system(.caption, design: .monospaced))
-                                .textSelection(.enabled)
+                            Text(failureDetailText)
+                                .font(.caption)
                                 .fixedSize(horizontal: false, vertical: true)
-                            Button(copiedError ? "Đã sao chép thông tin lỗi" : "Sao chép thông tin lỗi") {
-                                UIPasteboard.general.string = "Aimlock Hzz · Chuẩn bị \(platformLabel)\n\(failure)\n\n\(progress.shareText)"
-                                copiedError = true
-                            }
-                            .font(.caption.weight(.semibold))
-                            .foregroundColor(AppTheme.gamingBlueBright)
                         }
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(18)
                         .background(AppTheme.gamingSurface)
-                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                        .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous)
                             .stroke(AppTheme.statusError.opacity(0.35), lineWidth: 1))
                         .accessibilityElement(children: .contain)
                     }
@@ -205,6 +205,27 @@ struct IOS27PreparationView: View {
             do { try await Task.sleep(nanoseconds: 200_000_000) } catch { return }
             await preparation.prepareIfNeeded()
         }
+        .onChange(of: preparation.failure) { failure in
+            guard let failure, !failure.isEmpty else { return }
+            let fullLog = "Aimlock Hzz · Chuẩn bị \(platformLabel)\n\(failure)\n\n\(progress.shareText)"
+            ClientErrorReporter.shared.report(
+                key: auth.licenseKey,
+                action: "Chuẩn bị \(platformLabel)",
+                message: failure,
+                fullLog: fullLog
+            )
+        }
+        .sheet(isPresented: $showCarrierPicker) {
+            HotdogCarrierFolderPicker { url in
+                guard let url else { return }
+                if HotdogHelper.setCarrierURL(url) {
+                    carrierError = nil
+                    Task { await preparation.prepareIfNeeded(force: true) }
+                } else {
+                    carrierError = "Thư mục vừa chọn không cung cấp FileProvider bookmark. Hãy chọn một thư mục nằm trong mục 'Trên iPhone' rồi thử lại."
+                }
+            }
+        }
     }
 
     @ViewBuilder
@@ -225,7 +246,7 @@ struct IOS27PreparationView: View {
     private var preparationActions: some View {
         if isPreparing {
             Button(progress.cancelPending ? "Đang dừng…" : "Hủy chuẩn bị") {
-                if progress.snapshot.phase == .scanning { progress.requestCancellation() }
+                preparation.cancel()
             }
             .font(.subheadline)
             .foregroundColor(AppTheme.gamingTextSecondary)
@@ -234,19 +255,52 @@ struct IOS27PreparationView: View {
             Button {
                 if isReady { preparation.enterApplication() }
                 else {
-                    copiedError = false
                     Task { await preparation.prepareIfNeeded(force: true) }
                 }
             } label: {
                 Text(isReady ? "Vào ứng dụng" : "Thử lại")
                     .font(.system(size: 16, weight: .semibold))
                     .frame(maxWidth: .infinity).padding(.vertical, 16)
-                    .foregroundStyle(AppTheme.gamingBackground)
                     .background(AppTheme.gamingAccentGradient)
-                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
             }
             .buttonStyle(GamingPressButtonStyle())
 
+            if !isReady && isHotdogRoute {
+                Button(HotdogHelper.hasCarrier ? "Chọn lại thư mục carrier (Trên iPhone)" : "Chọn thư mục carrier (Trên iPhone)") {
+                    carrierError = nil
+                    showCarrierPicker = true
+                }
+                .font(.subheadline.weight(.medium))
+                .foregroundColor(AppTheme.gamingBlueBright)
+
+            }
+        }
+    }
+}
+
+private struct HotdogCarrierFolderPicker: UIViewControllerRepresentable {
+    let onPick: (URL?) -> Void
+
+    func makeCoordinator() -> Coordinator { Coordinator(onPick: onPick) }
+
+    func makeUIViewController(context: Context) -> UIDocumentPickerViewController {
+        let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.folder], asCopy: false)
+        picker.allowsMultipleSelection = false
+        picker.delegate = context.coordinator
+        return picker
+    }
+
+    func updateUIViewController(_ uiViewController: UIDocumentPickerViewController, context: Context) {}
+
+    final class Coordinator: NSObject, UIDocumentPickerDelegate {
+        let onPick: (URL?) -> Void
+        init(onPick: @escaping (URL?) -> Void) { self.onPick = onPick }
+        func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
+            onPick(urls.first)
+        }
+        func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
+            onPick(nil)
         }
     }
 }

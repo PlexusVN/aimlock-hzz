@@ -16,7 +16,7 @@ class LicenseVerificationWiringTests(unittest.TestCase):
         self.assertIn('HMACUtils.compute', source)
         self.assertEqual(source.count('AppSecurityConfiguration.apiOrigin'), 2)
         self.assertEqual(source.count('AppSecurityConfiguration.productSecret'), 2)
-        self.assertNotIn('AstraServerTrust', source)
+        self.assertNotIn('NovaXServerTrust', source)
         monitor = source.split('private func reVerify()')[1]
         transient = monitor.split('if httpResp.statusCode == 429')[1].split('guard let json')[0]
         self.assertIn('return .networkError', transient)

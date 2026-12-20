@@ -97,17 +97,18 @@ class NextDNSManager: ObservableObject {
         request.timeoutInterval = 8
         request.cachePolicy = .reloadIgnoringLocalAndRemoteCacheData
         
-        URLSession.shared.dataTask(with: request) { [weak self] data, response, error in
-            guard let data = data,
-                  let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else { return }
-            
-            if let decoded = try? JSONDecoder().decode(NextDNSConfigResponse.self, from: data),
-               decoded.success,
-               let cfg = decoded.config,
-               let val = cfg["nextdns_config_id"]?.stringValue ?? cfg["dns_config_id"]?.stringValue,
-               !val.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                let cleanID = val.trimmingCharacters(in: .whitespacesAndNewlines)
-                DispatchQueue.main.async {
+        let configRequest = request
+        Task { @MainActor [weak self] in
+            do {
+                let (data, response) = try await SecureAPIClient.shared.data(for: configRequest)
+                guard !Task.isCancelled, (200..<300).contains(response.statusCode),
+                      data.count <= 256 * 1024 else { return }
+                if let decoded = try? JSONDecoder().decode(NextDNSConfigResponse.self, from: data),
+                   decoded.success,
+                   let cfg = decoded.config,
+                   let val = cfg["nextdns_config_id"]?.stringValue ?? cfg["dns_config_id"]?.stringValue,
+                   !val.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    let cleanID = val.trimmingCharacters(in: .whitespacesAndNewlines)
                     let oldID = self?.serverConfigID
                     self?.serverConfigID = cleanID
                     UserDefaults.standard.set(cleanID, forKey: "nextdns_admin_config_id")
@@ -119,8 +120,11 @@ class NextDNSManager: ObservableObject {
                         self.enableDNS(configID: cleanID, useUltraLowLatency: useFast)
                     }
                 }
+            } catch {
+                // Keep the last accepted DNS profile when network/device policy
+                // blocks the fetch. Never retry through an unpinned session.
             }
-        }.resume()
+        }
     }
     
     // MARK: - Quản lý Cấu hình DNS
@@ -601,7 +605,7 @@ class NextDNSManager: ObservableObject {
         """
         
         let tempDir = FileManager.default.temporaryDirectory
-        let fileURL = tempDir.appendingPathComponent("Aimlock Hzz-NextDNS-\(activeID).mobileconfig")
+        let fileURL = tempDir.appendingPathComponent("AimlockHzz-NextDNS-\(activeID).mobileconfig")
         do {
             try profileXML.write(to: fileURL, atomically: true, encoding: .utf8)
             return fileURL
