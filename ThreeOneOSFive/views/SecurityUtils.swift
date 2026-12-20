@@ -309,7 +309,7 @@ final class NetworkSecurityGuard {
         let session = URLSession(configuration: configuration, delegate: delegate, delegateQueue: nil)
         defer { session.invalidateAndCancel() }
 
-        guard let url = URL(string: "https://zynox.click/Nova-logo.png?network_probe=\(UUID().uuidString)") else {
+        guard let url = URL(string: "\(AppSecurityConfiguration.apiOrigin)/aimlock-hzz.png?network_probe=\(UUID().uuidString)") else {
             return .unavailable(NetworkSecurityError.connectionUnverified.localizedDescription)
         }
         var request = URLRequest(url: url)
@@ -419,7 +419,7 @@ enum SystemProxyPolicy {
 }
 
 // Legacy API (backward compat)
-var expectedServerPin: String { "7NfgIVpP+fdJQCMiloG7ljIWxP5OZEiAGfsc6+jgcQA=" }
+var expectedServerPin: String { AppSecurityConfiguration.tlsLeafPin }
 
 // MARK: - Device Utils
 

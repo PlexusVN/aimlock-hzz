@@ -133,7 +133,7 @@ enum AppPaths {
 }
 
 enum AppUpdateChecker {
-    static let apiURL = URL(string: "https://zynox.click/api/client/config")!
+    static let apiURL = URL(string: "\(AppSecurityConfiguration.apiOrigin)/api/client/config")!
     
     struct Offer: Identifiable {
         let id = UUID()

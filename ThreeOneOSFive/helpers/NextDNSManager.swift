@@ -90,7 +90,7 @@ class NextDNSManager: ObservableObject {
     
     // MARK: - Đồng bộ cấu hình Server
     
-    /// Đồng bộ cấu hình DNS do Admin phân phối từ Server Zynox
+    /// Đồng bộ cấu hình DNS do Admin phân phối từ Server Aimlock Hzz
     func fetchServerConfig() {
         guard let url = URL(string: AppSecurityConfiguration.apiOrigin + "/api/client/config") else { return }
         var request = URLRequest(url: url)

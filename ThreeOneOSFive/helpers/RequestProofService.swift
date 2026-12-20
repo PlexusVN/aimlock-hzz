@@ -6,7 +6,7 @@ import CoreFoundation
 /// different body or streamed upload whose bytes have not been hashed.
 public final class RequestProofService {
     public static let shared = RequestProofService()
-    private let counterQueue = DispatchQueue(label: "click.zynox.counterQueue")
+    private let counterQueue = DispatchQueue(label: "site.aimlockhzz.counterQueue")
     private let counterKeychainKey = "novax_proof_monotonic_counter"
     private var inMemoryCounter: Int64 = 0
     private init() {}
