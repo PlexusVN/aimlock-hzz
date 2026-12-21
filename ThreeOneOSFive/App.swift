@@ -349,21 +349,11 @@ class AppState: ObservableObject {
         }
     }
 
-    private var appGroupProbeInFlight = false
-
     func detectSupport() {
+        // hotd0g-only build: there is no App Group probe and no second engine
+        // to wait for. The route is decided by OS version alone.
         checkDirectDirectoryAccessAsync()
         let v = AppInfo.versionTuple
-        if v.major >= 26 && !WorseQueryHelper.isGroupProbeCompleted && !appGroupProbeInFlight {
-            appGroupProbeInFlight = true
-            WorseQueryHelper.probeActiveAppGroupInBackground { [weak self] in
-                guard let self else { return }
-                self.appGroupProbeInFlight = false
-                self.detectSupport()
-                self.objectWillChange.send()
-            }
-        }
-
         let provider = ExploitSupportPolicy.currentEffectiveAccessProvider
         let supported = provider != .unsupported
 #if targetEnvironment(simulator)
@@ -371,19 +361,7 @@ class AppState: ObservableObject {
             exploitStatus = .success(method: "Simulator preview")
         }
 #endif
-
-        let missingBuild = ExploitSupportPolicy.requiresBuildIdentification(
-            major: v.major, minor: v.minor, patch: v.patch, build: AppInfo.osBuild)
-        let awaitingGroupProbeFor27 = v.major == 27 && (v.minor == 2 || v.minor == 3)
-            && !ExploitSupportPolicy.isWorseQueryPatchedBuild(AppInfo.osBuild)
-            && !WorseQueryHelper.isGroupProbeCompleted
-        if !supported && awaitingGroupProbeFor27 {
-            unsupportedMessage = nil
-            return
-        }
-        unsupportedMessage = supported ? nil : (missingBuild
-            ? "Chưa xác định được build iOS 27.0 để chọn cơ chế truy cập. Hãy mở lại Aimlock Hzz rồi kiểm tra phiên bản hệ điều hành."
-            : "iOS \(AppInfo.osVersion) (\(AppInfo.osBuild))")
+        unsupportedMessage = supported ? nil : "iOS \(AppInfo.osVersion) (\(AppInfo.osBuild))"
         if let unsupportedMessage {
             exploitStatus = .unsupported(unsupportedMessage)
             return

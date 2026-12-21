@@ -32,7 +32,10 @@ class StrictEngineRouting(unittest.TestCase):
         wq = (HELPERS / 'WorseQueryHelper.swift').read_text(encoding='utf-8')
         self.assertIn('probeActiveAppGroupInBackground', wq)
         app = (ROOT / 'ThreeOneOSFive/App.swift').read_text(encoding='utf-8')
-        self.assertIn('WorseQueryHelper.probeActiveAppGroupInBackground', app)
+        # hotd0g-only build: the startup flow no longer probes an App Group or
+        # waits for a second engine to become available.
+        self.assertNotIn('WorseQueryHelper.probeActiveAppGroupInBackground', app)
+        self.assertNotIn('isGroupProbeCompleted', app)
         store = (HELPERS / 'ContainerStore.swift').read_text(encoding='utf-8')
         self.assertIn('case .carrierRequired, .serviceUnavailable:', store)
         self.assertIn('try runDiscovery(useHotdog: true)', store)

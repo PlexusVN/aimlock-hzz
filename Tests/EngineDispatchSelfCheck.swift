@@ -52,10 +52,17 @@ enum WorseQueryHelper {
     static func withSandboxAccess<T>(for path: String, operation: () throws -> T) throws -> T { try operation() }
     static func acquireAccess(for path: String) throws -> Int64 { Calls.events.append("worse_query"); return 88 }
 }
+// hotd0g-only build: support is decided by the production policy, exactly like
+// the real helper, so the self-check exercises the same version gate.
 enum HotdogHelper {
-    static let isOSSupported = false
-    static func isScopeSupported(for path: String) -> Bool { false }
-    static func acquireAccess(for path: String) throws -> Int64 { 0 }
+    static var isOSSupported: Bool {
+        let v = AppInfo.versionTuple
+        return ExploitSupportPolicy.supportsHotdog(
+            major: v.major, minor: v.minor, patch: v.patch, build: AppInfo.osBuild
+        )
+    }
+    static func isScopeSupported(for path: String) -> Bool { true }
+    static func acquireAccess(for path: String) throws -> Int64 { Calls.events.append("hotdog"); return 99 }
 }
 func MCMActivateContainerPath(_ cls: Int, _ id: String, _ group: Bool, _ error: inout NSString?) -> String? {
     precondition(cls == 2 && !group)
@@ -72,68 +79,53 @@ func log(_ text: String) {}
 @main struct EngineDispatchSelfCheck {
     static func main() throws {
         let id = "com.example.game"
-        for v in [(16,7,12,""),(16,7,16,""),(17,7,9,""),(18,7,1,""),(26,0,0,""),(26,6,1,""),
-                  (27,0,0,"24A5355q"),(27,0,0,"24A5370h"),(27,0,0,"24A5380h"),(27,0,0,"24A5390f")] {
-            AppInfo.versionTuple = (v.0,v.1,v.2); AppInfo.osBuild = v.3
-            Calls.reset()
-            let resolved = try ContainerStore.resolveAppContainerForPatch(bundleID:id)
-            precondition(resolved == Calls.root)
-            precondition(Calls.events == ["MHA-C2"], "3105 did not use class-2 first: \(Calls.events)")
-            precondition(ContainerStore.grantContainerAccess(Calls.root) == (v.0 >= 26 ? 77 : -1))
-            precondition(!Calls.events.contains("worse_query") && !Calls.events.contains("prepared-root"))
-            Calls.reset(); Calls.mcmAvailable = false
-            let fallback = try ContainerStore.resolveAppContainerForPatch(bundleID:id)
-            precondition(fallback == Calls.root)
-            precondition(Calls.events == ["MHA-C2","LS"], "LS fallback did not stay behind MHA-C2")
-        }
-        for version in [(16,7,16),(17,7,9),(18,7,1),(26,6,1)] {
-            AppInfo.versionTuple = version; AppInfo.osBuild = "fixture"
-            Calls.reset(); Calls.cachedRootExists = true
-            UserDefaults.standard.set(Calls.root, forKey:"novax.resolved_container.\(id)")
-            let cached = try ContainerStore.resolveAppContainerForPatch(bundleID:id)
-            precondition(cached == Calls.root && Calls.mcmLeaseActive,
-                         "cached UUID was treated as an active process lease on iOS \(version)")
-            precondition(Calls.events == ["MHA-C2"], "cache stat bypassed fresh MHA-C2: \(Calls.events)")
-            Calls.reset(); Calls.cachedRootExists = true; Calls.mcmRoot = Calls.freshRoot
-            UserDefaults.standard.set(Calls.root, forKey:"novax.resolved_container.\(id)")
-            let updated = try ContainerStore.resolveAppContainerForPatch(bundleID:id)
-            precondition(updated == Calls.freshRoot && Calls.mcmLeaseActive, "stale UUID overrode authoritative MCM root")
-            precondition(UserDefaults.standard.string(forKey:"novax.resolved_container.\(id)") == Calls.freshRoot,
-                         "fresh MCM root was not persisted")
-            precondition(Calls.events == ["MHA-C2"], "stale path was trusted before MCM")
-        }
-        AppInfo.versionTuple = (16,7,16); AppInfo.osBuild = "fixture"
-        Calls.reset(); Calls.cachedRootExists = true; Calls.mcmAvailable = false
-        UserDefaults.standard.set(Calls.root, forKey:"novax.resolved_container.\(id)")
-        let fallback = try ContainerStore.resolveAppContainerForPatch(bundleID:id)
-        precondition(fallback == Calls.root && !Calls.mcmLeaseActive, "failed MCM was falsely marked activated")
-        precondition(Calls.events == ["MHA-C2","stat-cache"], "legacy cache fallback skipped MCM attempt")
-        precondition(ContainerStore.grantContainerAccess(fallback) == -1,
-                     "path-only iOS 16 fallback invented a separate sandbox handle")
-        for v in [(26,6,2,""),(26,7,1,""),(26,7,2,""),(27,0,1,""),(27,1,0,""),
-                  (27,2,0,"24B5084k"),(27,2,0,"24B5089g"),(27,2,0,"24B5099f"),(27,2,0,"")] {
+
+        // Every iOS release inside hotd0g's verified range must go through the
+        // single direct preparation gate and then hand the write to hotd0g.
+        // MHA-C2 / LaunchServices / bad_query / worse_query must stay untouched.
+        for v in [(15,9,0,""),(16,0,0,""),(16,7,16,""),(17,7,9,""),(18,7,1,""),
+                  (18,7,2,""),(26,0,0,""),(26,6,1,""),(26,7,2,""),(26,7,3,""),
+                  (27,0,1,""),(27,2,0,"24B5099f"),(27,2,1,"24B119")] {
             AppInfo.versionTuple = (v.0,v.1,v.2); AppInfo.osBuild = v.3
             Calls.reset(); Calls.cachedRootExists = true
             UserDefaults.standard.set(Calls.root, forKey:"novax.resolved_container.\(id)")
-            do { _ = try ContainerStore.resolveAppContainerForPatch(bundleID:id); preconditionFailure("preparation bypassed") }
-            catch WorseQueryError.preparationRequired {}
-            precondition(Calls.events == ["prepared-root"])
+            do {
+                _ = try ContainerStore.resolveAppContainerForPatch(bundleID:id)
+                preconditionFailure("preparation gate bypassed on iOS \(v.0).\(v.1).\(v.2)")
+            } catch WorseQueryError.preparationRequired {}
+            precondition(Calls.events == ["prepared-root"],
+                         "cached UUID or native transport touched before the gate on iOS \(v.0).\(v.1).\(v.2): \(Calls.events)")
             IOS27ContainerSession.root = Calls.root
             let prepared = try ContainerStore.resolveAppContainerForPatch(bundleID:id)
-            precondition(prepared == Calls.root && Calls.events == ["prepared-root","prepared-root"])
-            precondition(ContainerStore.grantContainerAccess(prepared) == 88 && Calls.events.last == "worse_query")
+            precondition(prepared == Calls.root && Calls.events == ["prepared-root","prepared-root"],
+                         "prepared root not reused on iOS \(v.0).\(v.1).\(v.2): \(Calls.events)")
+            precondition(ContainerStore.grantContainerAccess(prepared) == 99,
+                         "hotd0g grant did not win on iOS \(v.0).\(v.1).\(v.2)")
+            precondition(Calls.events.last == "hotdog", "grant did not route to hotd0g: \(Calls.events)")
+            precondition(!Calls.events.contains("worse_query"), "worse_query was selected: \(Calls.events)")
+            precondition(!Calls.events.contains("MHA-C2") && !Calls.events.contains("LS"),
+                         "retired native transport was selected: \(Calls.events)")
+            precondition(!Calls.events.contains("bad_query"), "bad_query was selected: \(Calls.events)")
         }
-        for v in [(18,7,2,""),(18,11,0,""),(26,7,3,""),(26,8,0,""),(17,8,0,""),
-                  (25,0,0,""),(27,2,1,"24B5099f"),(27,3,0,"")] {
+
+        // No hotd0g support means no provider at all. It must never fall back
+        // to another engine and must never touch a native transport.
+        for v in [(19,0,0,""),(25,0,0,""),(26,8,0,""),(27,3,0,""),(28,0,0,"")] {
             AppInfo.versionTuple = (v.0,v.1,v.2); AppInfo.osBuild = v.3
             Calls.reset(); Calls.cachedRootExists = true
             UserDefaults.standard.set(Calls.root, forKey:"novax.resolved_container.\(id)")
-            precondition(ContainerStore.resolveAppContainerPath(bundleID:id) == nil)
-            do { _ = try ContainerStore.resolveAppContainerForPatch(bundleID:id); preconditionFailure("non-direct route reached 3105") }
-            catch WorseQueryError.unsupportedOS {}
-            precondition(ContainerStore.grantContainerAccess(Calls.root) == -1 && Calls.events.isEmpty)
+            precondition(ContainerStore.resolveAppContainerPath(bundleID:id) == nil,
+                         "unsupported OS resolved a container: \(v.0).\(v.1).\(v.2)")
+            do {
+                _ = try ContainerStore.resolveAppContainerForPatch(bundleID:id)
+                preconditionFailure("unsupported OS reached a provider: \(v.0).\(v.1).\(v.2)")
+            } catch WorseQueryError.unsupportedOS {}
+            precondition(ContainerStore.grantContainerAccess(Calls.root) == -1,
+                         "unsupported OS invented a sandbox handle: \(v.0).\(v.1).\(v.2)")
+            precondition(Calls.events.isEmpty, "unsupported OS touched native transport: \(Calls.events)")
         }
+
         Calls.reset()
-        print("[PASS] Actual container resolver/grant dispatch: cold cached iOS 16.7.16 activation, fresh UUID precedence, MHA failure path-only fallback, MHA before LS, mandatory WQ roots, no cross-engine fallback")
+        print("[PASS] hotd0g-only container resolver/grant dispatch: single preparation gate, hotd0g grant wins on every supported release, no fallback to 3105/worse_query/MHA/LaunchServices, unsupported releases stay inert")
     }
 }

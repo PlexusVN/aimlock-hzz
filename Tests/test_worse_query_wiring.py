@@ -77,8 +77,12 @@ class WorseQueryWiringTests(unittest.TestCase):
     def test_exploit_support_policy_covers_worse_query(self):
         policy_path = ROOT / 'ThreeOneOSFive' / 'helpers' / 'KernelExploit.swift'
         content = policy_path.read_text(encoding='utf-8')
+        # hotd0g-only build: the route entry points stay declared for callers
+        # and self-checks, but the offered range is hotd0g everywhere.
         self.assertIn('supportsWorseQuery', content)
-        self.assertIn('26.0–26.6.1 3105 · 26.6.2–26.7.2 worse_query', content)
+        self.assertIn('26.0–26.7.3 · hotd0g', content)
+        self.assertNotIn('· worse_query', content)
+        self.assertNotIn('3105 ·', content)
 
     def test_container_resolution_wiring(self):
         icon_h = ROOT / 'ThreeOneOSFive' / 'helpers' / 'AppIconHelper.h'

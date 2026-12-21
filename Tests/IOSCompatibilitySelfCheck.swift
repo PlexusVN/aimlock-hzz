@@ -7,90 +7,66 @@ enum AppInfo {
 enum WorseQueryHelper { static let isAvailable = false }
 enum HotdogHelper { static let isOSSupported = false }
 
+// hotd0g-only build: the compatibility surface is now a single provider.
+// The legacy 3105 kernel route and the worse_query route stay declared for
+// source compatibility but must never be selected on any OS or build.
 @main struct IOSCompatibilitySelfCheck {
     static func main() {
         typealias Policy = ExploitSupportPolicy
-        for (major,minor,patch,expected) in [(16,7,0,false),(17,0,0,false),(18,7,2,false),
-            (26,0,0,false),(26,6,0,false),(26,6,1,false),(26,6,2,true),(26,6,9,true),
-            (26,7,0,true),(26,7,1,true),(26,7,2,true),(26,7,3,false),(26,8,0,false),
-            (27,0,1,true),(27,1,0,true),(27,3,0,false)] {
-            precondition(Policy.requiresWorseQueryPreparation(major:major,minor:minor,patch:patch,build:"")==expected,
-                         "preparation boundary changed: \(major).\(minor).\(patch)")
+
+        let retired = [(16,7,0),(17,0,0),(18,7,2),(26,6,1),(26,6,2),(26,7,2),
+                       (26,7,3),(27,0,1),(27,1,0),(27,2,0),(27,2,1),(27,3,0)]
+        for (major,minor,patch) in retired {
+            precondition(!Policy.requiresWorseQueryPreparation(major:major,minor:minor,patch:patch,build:""),
+                         "worse_query preparation is still required: \(major).\(minor).\(patch)")
+            precondition(!Policy.supports3105(major:major,minor:minor,patch:patch,build:""),
+                         "legacy 3105 route is still enabled: \(major).\(minor).\(patch)")
+            precondition(!Policy.supportsWorseQuery(major:major,minor:minor,patch:patch,build:""),
+                         "worse_query route is still enabled: \(major).\(minor).\(patch)")
+            precondition(!Policy.supportsKernelExploit(major:major,minor:minor,patch:patch),
+                         "kernel exploit is still attempted: \(major).\(minor).\(patch)")
         }
-        for minor in [0, 1, 4, 6, 7] {
-            precondition(Policy.storageMode(major:16, minor:minor, patch:0, build:"") == .direct)
-            precondition(Policy.pairingMode(major:16, minor:minor, patch:0, build:"") == .none)
-        }
-        for minor in [0, 1] {
-            precondition(Policy.storageMode(major:27, minor:minor, patch:0, build:"24A437") == .direct)
-            precondition(Policy.pairingMode(major:27, minor:minor, patch:0, build:"24A437") == .none)
-        }
-        for missing in ["", "Unknown", "unknown", "  "] {
-            precondition(Policy.accessProvider(major:27, minor:0, patch:0, build:missing) == .unsupported)
-            precondition(Policy.pairingMode(major:27, minor:0, patch:0, build:missing) == .unavailable)
-        }
-        precondition(Policy.supportsWorseQuery(major:27, minor:0, patch:1, build:"fixture-27.0.1"))
-        precondition(Policy.storageMode(major:27, minor:0, patch:1, build:"fixture-27.0.1") == .direct)
-        for build in ["24B5084k", "24B5089g"] {
-            precondition(Policy.requiresWorseQueryPreparation(major:27,minor:2,patch:0,build:build))
-            precondition(Policy.storageMode(major:27, minor:2, patch:0, build:build) == .direct)
-            precondition(Policy.pairingMode(major:27, minor:2, patch:0, build:build) == .none)
-        }
-        for build in ["", "unknown-build", "24B5099f", "24A1"] {
-            precondition(Policy.requiresWorseQueryPreparation(major:27,minor:2,patch:0,build:build))
-            precondition(Policy.supportsWorseQuery(major:27,minor:2,patch:0,build:build))
-            precondition(Policy.accessProvider(major:27,minor:2,patch:0,build:build) == .worseQuery,
-                         "unexpected worse_query routing result")
-            precondition(Policy.storageMode(major:27,minor:2,patch:1,build:build) == .unsupported)
-            precondition(Policy.storageMode(major:27,minor:3,patch:0,build:build) == .unsupported)
-        }
+
+        // hotd0g's own verified range is the only thing that decides support.
+        let range = [(15,9,0,true),(16,0,0,true),(16,7,0,true),(17,0,0,true),(18,7,1,true),
+                     (18,7,2,true),(26,6,1,true),(26,6,2,true),(26,7,2,true),(26,7,3,true),
+                     (27,0,0,true),(27,0,1,true),(27,1,0,true),(27,2,0,true),(27,2,1,true),
+                     (19,0,0,false),(25,0,0,false),(26,8,0,false),(27,3,0,false),(28,0,0,false)]
         var comparisons = 0
-        let builds = ["", "24A5355q", "24A5370h", "24A5380h", "24A5390f", "24A435", "24B5084k", "24B5089g", "24B5099f"]
-        for major in 15...28 {
-            for minor in -1...12 {
-                for patch in -1...12 {
-                    for build in builds {
-                        let legacy = Upstream3105SupportPolicy.isSupported(major:major,minor:minor,patch:patch,build:build)
-                        let expectedLegacy = legacy || (major == 16 && minor >= 0 && patch >= 0)
-                        precondition(Policy.supports3105(major:major,minor:minor,patch:patch,build:build) == expectedLegacy)
-                        precondition(Policy.supportsKernelExploit(major:major,minor:minor,patch:patch) ==
-                            Upstream3105SupportPolicy.supportsKernelExploit(major:major,minor:minor,patch:patch))
-                        let provider = Policy.accessProvider(major:major,minor:minor,patch:patch,build:build)
-                        precondition((provider == .legacy3105) == expectedLegacy)
-                        precondition((provider == .worseQuery) == Policy.requiresWorseQueryPreparation(major:major,minor:minor,patch:patch,build:build))
-                        precondition(!expectedLegacy || !Policy.supportsWorseQuery(major:major,minor:minor,patch:patch,build:build))
-                        let mode = Policy.storageMode(major:major,minor:minor,patch:patch,build:build)
-                        for sandbox in [false, true] {
-                            for group in [false, true] {
-                                precondition(Policy.runtimeStorageMode(major:major,minor:minor,patch:patch,build:build,
-                                    hasSandboxAccess:sandbox,worseQueryAvailable:group) == mode,
-                                    "permission probe changed engine for \(major).\(minor).\(patch) \(build)")
-                            }
-                        }
-                        comparisons += 1
-                    }
+        for (major,minor,patch,supported) in range {
+            let expected: Policy.AccessProvider = supported ? .hotdog : .unsupported
+            let expectedMode: Policy.StorageMode = supported ? .direct : .unsupported
+            let expectedPairing: Policy.PairingMode = supported ? .none : .unavailable
+            precondition(Policy.accessProvider(major:major,minor:minor,patch:patch,build:"") == expected,
+                         "route changed: \(major).\(minor).\(patch)")
+            precondition(Policy.storageMode(major:major,minor:minor,patch:patch,build:"") == expectedMode)
+            precondition(Policy.pairingMode(major:major,minor:minor,patch:patch,build:"") == expectedPairing)
+            for sandbox in [false, true] {
+                for group in [false, true] {
+                    precondition(Policy.runtimeStorageMode(major:major,minor:minor,patch:patch,build:"",
+                        hasSandboxAccess:sandbox,worseQueryAvailable:group) == expectedMode,
+                        "permission probe changed engine for \(major).\(minor).\(patch)")
                 }
             }
+            comparisons += 1
         }
-        for build in ["24A5355q", "24A5370h", "24A5380h", "24A5390f"] {
-            precondition(Policy.accessProvider(major:27,minor:0,patch:0,build:build) == .legacy3105)
-            precondition(!Policy.requiresWorseQueryPreparation(major:27,minor:0,patch:0,build:build))
-            // Build-only matching must not accidentally override a different version.
-            precondition(Policy.accessProvider(major:27,minor:0,patch:1,build:build) == .worseQuery)
+
+        // A build string — present, missing or malformed — must never move the
+        // route, and an App Group must never resurrect a retired engine.
+        for build in ["", "Unknown", "unknown", "  ", "24A437", "24B5099f", "24C5049d"] {
+            precondition(Policy.accessProvider(major:27,minor:0,patch:0,build:build) == .hotdog)
+            precondition(Policy.accessProvider(major:26,minor:6,patch:2,build:build) == .hotdog)
+            precondition(Policy.accessProvider(major:27,minor:2,patch:1,build:build) == .hotdog)
+            precondition(Policy.accessProvider(major:26,minor:8,patch:0,build:build) == .unsupported)
         }
-        precondition(Policy.accessProvider(major:26,minor:6,patch:1,build:"") == .legacy3105)
-        precondition(Policy.accessProvider(major:26,minor:6,patch:2,build:"") == .worseQuery)
-        precondition(Policy.accessProvider(major:26,minor:7,patch:3,build:"") == .unsupported)
-        precondition(Policy.accessProvider(major:18,minor:7,patch:2,build:"") == .unsupported)
-        precondition(Policy.accessProvider(major:17,minor:8,patch:0,build:"") == .unsupported)
-        print("[PASS] \(comparisons) OS/build comparisons against upstream 3105, fixed engine priority under all sandbox/App Group states")
-        precondition(Policy.storageMode(major:26, minor:6, patch:1, build:"") == .direct)
-        precondition(Policy.pairingMode(major:26, minor:6, patch:2, build:"") == .none)
-        precondition(Policy.pairingMode(major:26, minor:7, patch:0, build:"") == .none)
-        precondition(Policy.pairingMode(major:26, minor:7, patch:2, build:"") == .none)
-        precondition(Policy.pairingMode(major:26, minor:8, patch:0, build:"") == .unavailable)
-        precondition(Policy.storageMode(major:18, minor:7, patch:1, build:"") == .direct)
-        precondition(Policy.pairingMode(major:18, minor:7, patch:2, build:"") == .unavailable)
-        print("[PASS] Strict 3105 / worse_query routing; unsupported versions fail closed")
+        for (major,minor,patch) in [(26,6,2),(27,2,0),(27,2,1)] {
+            precondition(Policy.effectiveAccessProvider(major:major,minor:minor,patch:patch,build:"",
+                worseQueryAvailable:true,hotdogAvailable:false) == .unsupported,
+                "App Group resurrected a retired route: \(major).\(minor).\(patch)")
+            precondition(Policy.effectiveAccessProvider(major:major,minor:minor,patch:patch,build:"",
+                worseQueryAvailable:true,hotdogAvailable:true) == .hotdog,
+                "hotd0g was not selected on \(major).\(minor).\(patch)")
+        }
+        print("[PASS] \(comparisons) OS/build checks: hotd0g is the only provider; 3105, worse_query and kernel routes are hard-wired off")
     }
 }

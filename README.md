@@ -81,19 +81,24 @@ See the complete [Patch workspace guide](docs/PATCH_GUIDE.md).
 
 ## Compatibility
 
-3105 enables device-level features only for builds explicitly verified by the project:
+This build uses **one engine route: hotd0g**. Every supported iOS release goes
+through hotd0g's FileProvider carrier plus the Siri Shortcuts service. There is
+no fallback to 3105, worse_query, MHA or LaunchServices.
 
 | System | Verified range/builds |
 | --- | --- |
-| iOS 16 | 16.0 through 16.7.x (direct/kernel) |
-| iOS 17 | 17.0 through 17.7.x (direct/kernel) |
-| iOS 18 | 18.0–18.7.1 direct/kernel; 18.7.2–18.8.x AirLift + computer-generated pairing file |
-| iOS 26 | 26.0–26.6.1 direct; 26.6.2 and newer, including 26.7, use AirLift + computer-generated pairing file |
-| iOS 27.0–27.1 | AirLift + on-device Developer Mode pairing or imported pairing file |
-| iOS 27.2 beta 1 | `24B5084k` — AirLift + on-device or imported pairing |
-| iOS 27.2 beta 2 | `24B5089g` — AirLift + on-device or imported pairing |
+| iOS 15 | 15.8.x — hotd0g |
+| iOS 16 | 16.0 through 16.7.x — hotd0g |
+| iOS 17 | 17.0 through 17.8.x — hotd0g |
+| iOS 18 | 18.0–18.7.1 and 18.7.2–18.8.x — hotd0g |
+| iOS 26 | 26.0 through 26.7.3 — hotd0g |
+| iOS 27.0–27.2 | hotd0g |
+| iOS 27.3 beta 2 | `24C5049d` — hotd0g |
 
-iOS 27.2 beta 3 (`24B5099f`) and newer are marked unsupported because the AirTraffic path is patched. Unlisted iOS 27.2 builds fail closed rather than being assumed compatible.
+Anything outside that range reports "Không hỗ trợ"; a build is never assumed
+compatible. hotd0g needs a FileProvider carrier folder (Settings → hotd0g →
+*Thiết lập hotd0g…*) and a device restart after reinstall so LaunchServices
+registers the bundle.
 
 ## Installation notes
 

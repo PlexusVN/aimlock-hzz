@@ -1,3 +1,9 @@
+## Build 2.5 (63): Bản chỉ dùng hotd0g
+
+Chốt lại ma trận tuyến còn đúng một nhà cung cấp: hotd0g. `ExploitSupportPolicy.accessProvider` và `effectiveAccessProvider` chỉ trả `.hotdog` (trong phạm vi đã xác minh của hotd0g) hoặc `.unsupported`; tuyến 3105 (kernel) và worse_query không còn đường nào được chọn, chuỗi fallback theo App Group bị bỏ. `supports3105` / `supportsWorseQuery` / `supportsKernelExploit` ghim cứng `false` nhưng vẫn giữ khai báo để caller và self-check liệt kê đủ ma trận. Luồng khởi động không còn dò App Group hay chờ engine thứ hai; ngoài phạm vi hotd0g thì báo "Không hỗ trợ" ngay theo phiên bản iOS. Màn hình giới thiệu hiển thị `hotd0g` cho mọi nhóm iOS hỗ trợ.
+
+Kiểm chứng: `EnginePolicySelfCheck` (428 khẳng định) và `EngineDispatchSelfCheck` viết lại theo hợp đồng một tuyến; `IOSCompatibilitySelfCheck` (20 mục) chạy thật trên Linux + Swift 6.0.3. Toàn bộ suite Linux: 96 test OK (9 skip vì CryptoKit/ObjC ARC/SecTrust chỉ có trên macOS), `check_production.py` OK, 6 script CI OK. **UNTESTED**: chưa có Xcode/iOS SDK nên chưa build IPA, chưa chạy trên máy thật; tuyến hotd0g thật (carrier + siriactionsd) vẫn chưa được xác nhận trên thiết bị.
+
 ## Build 2.4 (54): Luồng quyền patch/restore theo iTech
 
 Ghép scoped Viet99/BQCore từ iTech cho nhánh ứng viên 27.2.1–27.3.x. Giữ 3105/WQ hiện có, xác minh container trước commit và handle dùng chung apply/restore. Giao diện, bảo mật, server và payload targets không đổi. Chi tiết tại docs/ITECH_PATCH_SYNC_20261124.md.

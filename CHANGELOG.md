@@ -2,6 +2,58 @@
 
 All notable user-facing changes are documented in this file.
 
+## [2.5.0] - 2026-12-21
+
+**hotd0g-only build.** The engine route matrix now admits exactly one provider.
+
+### Changed
+
+- `ExploitSupportPolicy.accessProvider` / `effectiveAccessProvider` return only
+  `.hotdog` (inside hotd0g's verified range) or `.unsupported`. The legacy
+  `3105` kernel route and the `worse_query` route can no longer be selected on
+  any OS or build, and the App Group fallback chain is gone.
+- `supports3105`, `supportsWorseQuery` and `supportsKernelExploit` are
+  hard-wired to `false`. The symbols stay declared so callers and self-checks
+  still enumerate the matrix, but no code path can pick a retired engine.
+- Startup no longer probes App Group availability or waits for a second engine
+  (`App.detectSupport`). A missing hotd0g support now reports the OS version
+  directly instead of waiting for a probe that can never arrive.
+- Onboarding shows `hotd0g` for every supported iOS range (16.x / 17.x / 18.x /
+  26.0–26.7.3 / 27.x); the per-build list no longer advertises `3105` or
+  `worse_query`.
+
+### Behaviour
+
+- On a signed build without App Group (for example an iOS 27.2.1 enterprise
+  profile) the app selects hotd0g immediately. It never falls back to
+  worse_query, MHA, LaunchServices or the kernel exploit.
+- Outside hotd0g's verified range the app reports "Không hỗ trợ" and never
+  invents a sandbox handle.
+
+### Verification
+
+- `Tests/EnginePolicySelfCheck.swift` — rewritten as a hotd0g-only matrix
+  (428 assertions): every OS/build is checked to never return `.legacy3105` or
+  `.worseQuery`, and an App Group never resurrects a retired route.
+- `Tests/EngineDispatchSelfCheck.swift` — rewritten: single preparation gate,
+  hotd0g grant wins on every supported release, no MHA / LaunchServices /
+  bad_query traffic, unsupported releases stay inert.
+- `Tests/IOSCompatibilitySelfCheck.swift` — rewritten and executed locally with
+  Swift 6.0.3: 20 OS/build checks, retired routes hard-wired off.
+- `Tests/test_worse_query_wiring.py` and `Tests/test_strict_engine_routing.py`
+  updated to the new routing contract.
+- Full suite on Linux + Swift 6.0.3: **96 tests OK** (9 skipped — macOS-only
+  CryptoKit / ObjC ARC / SecTrust). `ReleaseTools/check_production.py` OK, the
+  six explicit CI scripts OK, certificate-pin and protected-lease self-checks OK.
+
+### UNTESTED
+
+- No Xcode / iOS SDK on this machine: no IPA build, no archive, no on-device
+  run. Compilation confirmation remains macOS CI.
+- The real hotd0g route (FileProvider carrier + siriactionsd) is still
+  UNTESTED on a physical device.
+- 24 warnings from `mcm_bridge.m` are pre-existing and do not fail the build.
+
 ## [2.4] - 2026-11-12
 
 ### Changed
